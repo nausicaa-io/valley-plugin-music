@@ -44,13 +44,13 @@ function ensureStyles(): void {
   const style = document.createElement('style')
   style.id = STYLE_ID
   style.textContent = `
-.music-fence { margin: 0.75em 0; border: 1px solid var(--border-light); border-radius: 10px; background: var(--container-color); overflow: hidden; }
+.music-fence { margin: 0.75em 0; border: 1px solid var(--border-light); border-radius: var(--radius); background: var(--container-color); overflow: hidden; }
 .music-fence button { font: inherit; }
 .music-fence :is(button, [role="button"], [role="link"]):focus:not(:focus-visible) { outline: none; }
-.music-fence :is(button, [role="button"], [role="link"]):focus-visible { outline: 2px solid var(--accent-color); outline-offset: 1px; }
-.music-fence-head { position: relative; display: flex; align-items: center; gap: 14px; padding: 12px 14px 12px 12px; }
-.music-fence-art { position: relative; width: 64px; height: 64px; flex: none; border-radius: 6px; overflow: hidden; cursor: pointer;
-  border: none; padding: 0; background: var(--surface-color); box-shadow: 0 1px 3px rgba(0,0,0,.18); }
+.music-fence :is(button, [role="button"], [role="link"]):focus-visible { outline: 2px solid var(--accent-color); outline-offset: -2px; }
+.music-fence-head { position: relative; display: flex; align-items: center; gap: 10px; padding: 8px 12px; }
+.music-fence-art { position: relative; width: 40px; height: 40px; flex: none; border-radius: 4px; overflow: hidden; cursor: pointer;
+  border: none; padding: 0; background: var(--surface-color); }
 .music-fence-art.round { border-radius: 50%; }
 .music-fence-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .music-fence-img { position: relative; display: block; width: 100%; height: 100%; }
@@ -62,67 +62,67 @@ function ensureStyles(): void {
 .music-fence-fill, .music-fence-mosaic-cell { display: block; width: 100%; height: 100%; overflow: hidden; }
 .music-fence-ph { width: 100%; height: 100%; display: grid; place-items: center; color: rgba(255,255,255,.82);
   background: linear-gradient(140deg, hsl(var(--h) 38% 46%), hsl(calc(var(--h) + 38) 42% 28%)); }
-.music-fence-ph svg { width: 42%; height: 42%; }
-.music-fence-mosaic .music-fence-ph svg { width: 46%; height: 46%; }
-.music-fence-art-hover { position: absolute; inset: 0; display: grid; place-items: center; color: #fff; background: rgba(0,0,0,.38);
+.music-fence-ph svg { width: 45%; height: 45%; }
+.music-fence-mosaic .music-fence-ph svg { width: 50%; height: 50%; }
+.music-fence-art-hover { position: absolute; inset: 0; display: grid; place-items: center; color: #fff; background: rgba(0,0,0,.4);
   opacity: 0; transition: opacity .14s ease; }
-.music-fence-art-hover svg { width: 22px; height: 22px; fill: currentColor; }
+.music-fence-art-hover svg { width: 16px; height: 16px; fill: currentColor; }
 .music-fence-art:hover .music-fence-art-hover, .music-fence-art:focus-visible .music-fence-art-hover { opacity: 1; }
-.music-fence-art-eq { position: absolute; left: 5px; bottom: 5px; display: flex; align-items: flex-end; gap: 2px; height: 18px; padding: 0 5px 4px;
-  border-radius: 5px; background: rgba(0,0,0,.55); transition: opacity .14s ease; }
-.music-fence-art-eq span { width: 3px; height: 10px; border-radius: 1.5px; background: #fff; }
+.music-fence-art-eq { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 2px;
+  background: rgba(0,0,0,.4); transition: opacity .14s ease; }
+.music-fence-art-eq span { width: 2px; height: 12px; border-radius: 1px; background: #fff; }
 .music-fence-art:hover .music-fence-art-eq { opacity: 0; }
-.music-fence-meta { min-width: 0; flex: 1; cursor: pointer; display: flex; flex-direction: column; gap: 2px; }
-.music-fence-kicker { font-size: 0.6875rem; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: var(--text-tertiary); }
-.music-fence-title { font-weight: 650; font-size: 1.0625em; color: var(--title-color); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.music-fence-meta { min-width: 0; flex: 1; cursor: pointer; display: flex; flex-direction: column; gap: 1px; }
+.music-fence-title { font-weight: 600; color: var(--title-color); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .music-fence-meta:hover .music-fence-title { text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
 .music-fence-card.active .music-fence-title { color: var(--accent-color); }
 .music-fence-sub { font-size: var(--small-font-size); color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.music-fence-actions { display: flex; align-items: center; gap: 6px; flex: none; }
-.music-fence-icon { width: 34px; height: 34px; display: grid; place-items: center; border: none; border-radius: 50%; background: none;
+.music-fence-actions { display: flex; align-items: center; gap: 4px; flex: none; }
+.music-fence-icon { width: 28px; height: 28px; display: grid; place-items: center; border: none; border-radius: 50%; padding: 0; background: none;
   color: var(--text-secondary); cursor: pointer; }
 .music-fence-icon:hover { background: var(--hover-bg); color: var(--text-color); }
-.music-fence-icon svg { width: 17px; height: 17px; }
-.music-fence-play { width: 40px; height: 40px; display: grid; place-items: center; border: none; border-radius: 50%; padding: 0;
-  background: var(--accent-color); color: #fff; cursor: pointer; transition: transform .12s ease, filter .12s ease; }
-.music-fence-play:hover { filter: brightness(1.1); transform: scale(1.04); }
-.music-fence-play:active { transform: scale(.96); }
-.music-fence-play svg { width: 16px; height: 16px; fill: currentColor; stroke: none; }
+.music-fence-icon:disabled { opacity: .4; cursor: default; background: none; }
+.music-fence-icon svg { width: 15px; height: 15px; }
+.music-fence-play { width: 28px; height: 28px; display: grid; place-items: center; border: none; border-radius: 50%; padding: 0;
+  background: var(--accent-color); color: #fff; cursor: pointer; transition: filter .12s ease; }
+.music-fence-play:hover { filter: brightness(1.1); }
+.music-fence-play:disabled { opacity: .4; cursor: default; filter: none; }
+.music-fence-play svg { width: 12px; height: 12px; fill: currentColor; stroke: none; }
 .music-fence-play.is-play svg { margin-left: 2px; }
-.music-fence-progress { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: color-mix(in srgb, var(--accent-color) 16%, transparent); }
-.music-fence-progress > span { display: block; height: 100%; background: var(--accent-color); border-radius: 0 2px 2px 0; }
-.music-fence-rows { border-top: 1px solid var(--border-light); padding: 4px; }
-.music-fence-row { display: flex; align-items: center; gap: 10px; padding: 5px 8px; border-radius: 6px; cursor: pointer; }
+.music-fence-progress { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: color-mix(in srgb, var(--accent-color) 16%, transparent); }
+.music-fence-progress > span { display: block; height: 100%; background: var(--accent-color); }
+.music-fence-rows { border-top: 1px solid var(--border-light); }
+.music-fence-row { display: flex; align-items: center; gap: 8px; padding: 5px 12px; cursor: pointer; }
 .music-fence-row:hover { background: var(--hover-bg); }
 .music-fence-row.current { background: color-mix(in srgb, var(--accent-color) 10%, transparent); }
-.music-fence-lead { position: relative; width: 22px; height: 22px; flex: none; display: grid; place-items: center; }
+.music-fence-lead { position: relative; width: 18px; height: 18px; flex: none; display: grid; place-items: center; }
 .music-fence-lead .n { font-size: var(--small-font-size); color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
 .music-fence-lead .p { display: none; color: var(--text-color); }
-.music-fence-lead .p svg { width: 13px; height: 13px; fill: currentColor; stroke: none; }
+.music-fence-lead .p svg { width: 11px; height: 11px; fill: currentColor; stroke: none; }
 .music-fence-row:hover .music-fence-lead .n, .music-fence-row:hover .music-fence-lead .music-fence-eq { display: none; }
 .music-fence-row:hover .music-fence-lead .p { display: grid; }
-.music-fence-thumb { width: 34px; height: 34px; flex: none; border-radius: 4px; overflow: hidden; background: var(--surface-color); }
+.music-fence-thumb { width: 22px; height: 22px; flex: none; border-radius: 3px; overflow: hidden; background: var(--surface-color); }
 .music-fence-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.music-fence-row-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.music-fence-row-meta .t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-color); }
-.music-fence-row-meta .s { font-size: var(--small-font-size); color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.music-fence-row-meta { position: relative; flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 8px; }
+.music-fence-row-meta .t { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-color); }
+.music-fence-row-meta .s { flex: 1 1 0; min-width: 0; font-size: var(--small-font-size); color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .music-fence-row.current .music-fence-row-meta .t { color: var(--accent-color); font-weight: 600; }
-.music-fence-row-bar { height: 2px; margin-top: 3px; border-radius: 1px; background: var(--border-light); overflow: hidden; }
+.music-fence-row-bar { position: absolute; left: 0; right: 0; bottom: -3px; height: 2px; border-radius: 1px; background: var(--border-light); overflow: hidden; }
 .music-fence-row-bar > span { display: block; height: 100%; background: var(--accent-color); }
 .music-fence-row .d { color: var(--text-secondary); font-size: var(--small-font-size); flex: none; font-variant-numeric: tabular-nums; }
-.music-fence-more { display: block; width: 100%; margin-top: 2px; padding: 6px 8px; border: none; border-radius: 6px; background: none; text-align: left;
+.music-fence-more { display: block; width: 100%; padding: 5px 12px; border: none; border-top: 1px solid var(--border-light); border-radius: 0; background: none; text-align: left;
   color: var(--text-secondary); font-size: var(--small-font-size); cursor: pointer; }
 .music-fence-more:hover { background: var(--hover-bg); color: var(--text-color); }
-.music-fence-eq { display: flex; align-items: flex-end; justify-content: center; gap: 2px; height: 12px; }
-.music-fence-eq span { width: 3px; height: 12px; border-radius: 1.5px; background: var(--accent-color); transform-origin: bottom;
+.music-fence-eq { display: flex; align-items: flex-end; justify-content: center; gap: 2px; height: 11px; }
+.music-fence-eq span { width: 2px; height: 11px; border-radius: 1px; background: var(--accent-color); transform-origin: bottom;
   animation: music-fence-eq .9s ease-in-out infinite alternate; }
-.music-fence-art-eq span { transform-origin: bottom; animation: music-fence-eq .9s ease-in-out infinite alternate; }
+.music-fence-art-eq span { transform-origin: center; animation: music-fence-eq .9s ease-in-out infinite alternate; }
 .music-fence-eq span:nth-child(2), .music-fence-art-eq span:nth-child(2) { animation-delay: -.45s; animation-duration: .7s; }
 .music-fence-eq span:nth-child(3), .music-fence-art-eq span:nth-child(3) { animation-delay: -.2s; animation-duration: 1.05s; }
 .music-fence-eq.paused span, .music-fence-art-eq.paused span { animation: none; transform: scaleY(.4); }
 @keyframes music-fence-eq { 0% { transform: scaleY(.25); } 50% { transform: scaleY(1); } 100% { transform: scaleY(.55); } }
 @media (prefers-reduced-motion: reduce) { .music-fence-eq span, .music-fence-art-eq span { animation: none; transform: scaleY(.7); } }
-.music-fence-empty { padding: 12px 14px; color: var(--text-secondary); font-size: var(--small-font-size); }
+.music-fence-empty { padding: 10px 12px; color: var(--text-secondary); font-size: var(--small-font-size); }
 `
   document.head.appendChild(style)
 }
@@ -281,9 +281,8 @@ const Head: FC<{
   <div className="music-fence-head">
     {art}
     <div className="music-fence-meta" role="link" tabIndex={0} title={openLabel} onClick={onOpen} onKeyDown={(e) => { if (e.key === 'Enter') onOpen() }}>
-      <span className="music-fence-kicker">{kind}</span>
       <span className="music-fence-title">{title}</span>
-      {sub && <span className="music-fence-sub">{sub}</span>}
+      <span className="music-fence-sub">{sub ? `${kind} · ${sub}` : kind}</span>
     </div>
     <div className="music-fence-actions">{actions}</div>
     {progress}

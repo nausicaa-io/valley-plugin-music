@@ -3377,7 +3377,7 @@ describe('music code block', () => {
       await vi.waitFor(() => expect(store.getSnapshot().loading).toBe(false))
       const { container } = render(React.createElement(MusicFence, { code: 'playlist: Forest Mix' }))
       const card = await vi.waitFor(() => { const el = container.querySelector('.music-fence-card'); expect(el).not.toBeNull(); return el! })
-      expect(container.querySelector('.music-fence-kicker')?.textContent).toBe('Playlist')
+      expect(container.querySelector('.music-fence-sub')?.textContent).toMatch(/^Playlist · /)
       expect(container.querySelectorAll('.music-fence-row')).toHaveLength(2)
       expect(container.querySelector('.music-fence-art .music-fence-ph')).not.toBeNull()
       const texts: string[] = []
@@ -3415,7 +3415,7 @@ describe('music code block', () => {
       expect(show.container.querySelector('.music-fence-more')?.textContent).toBe(uiText('music.fence.more', { count: 1 }))
       show.unmount()
       const episode = render(React.createElement(MusicFence, { code: 'episode: Why Night' }))
-      await vi.waitFor(() => expect(episode.container.querySelector('.music-fence-kicker')?.textContent).toBe('Episode'))
+      await vi.waitFor(() => expect(episode.container.querySelector('.music-fence-sub')?.textContent).toMatch(/^Episode · /))
       expect(episode.container.querySelector('.music-fence-sub')?.textContent).toContain('Night Shift')
       expect(episode.container.querySelector<HTMLElement>('.music-fence-progress > span')?.style.width).toBe(`${(600 / 1800) * 100}%`)
       await act(async () => { fireEvent.click(episode.container.querySelector('.music-fence-play')!) })
