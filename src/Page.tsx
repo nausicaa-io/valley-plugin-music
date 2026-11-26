@@ -4,7 +4,7 @@ import type { MainWorkspaceViewProps } from '@valley/plugin-sdk'
 import { IMAGE_EXTENSIONS, assetUrlForRelPath, fileExtension } from '@valley/plugin-sdk/fileTypes'
 import { useMusic, useMusicCover, useMusicIndex } from './hooks'
 import { ArtistLinks } from './ArtistLinks'
-import { usePlaylistMenu, useSongMenu } from './SongMenu'
+import { useArtistMenu, usePlaylistMenu, useSongMenu } from './SongMenu'
 import { COVER_ZOOM_MAX, baseName, coverCropStyle, formatTime, imagesInFolder, resolveCoverPath, searchTracks } from './data'
 import { Cover, CoverImg, CoverPlaceholder, SongRow } from './Panel'
 import type { Artist, CoverCrop, Playlist, Track } from './types'
@@ -374,13 +374,14 @@ const TrackCard: FC<{
 /** One artist on the Music home shelf: round avatar, name and song count; the avatar plays, the rest opens. */
 const ArtistCard: FC<{ artist: Artist; tracks: Track[]; onOpen: (event: React.MouseEvent) => void }> = ({ artist, tracks, onOpen }) => {
   const { store, snap } = useMusic(false)
+  const { openArtistMenu } = useArtistMenu()
   const imagePath = resolveCoverPath(store?.getIndexEntries() ?? [], artist.image)
   const { url, ref } = useMusicCover(store, imagePath ? undefined : tracks[0]?.id)
   const src = imagePath ? assetUrlForRelPath(imagePath) : url
   const active = !!snap.currentTrack && tracks.some(track => track.id === snap.currentTrack!.id)
   const label = active && snap.isPlaying ? uiText('auto.781961bc81c2') : uiText('auto.124eed498a01')
   return (
-    <div ref={ref} className={`music-artist-card ${active ? 'active' : ''}`} role="button" tabIndex={0} onClick={onOpen} onAuxClick={onMiddleClick(onOpen)}>
+    <div ref={ref} className={`music-artist-card ${active ? 'active' : ''}`} role="button" tabIndex={0} onClick={onOpen} onAuxClick={onMiddleClick(onOpen)} onContextMenu={(e) => openArtistMenu(e, tracks)}>
       <span className="music-artist-card-art">
         <User />
         {src && <img src={src} alt="" loading="lazy" style={imagePath ? coverCropStyle(snap.coverCrops[`artist:${artist.id}`], artist.image) : undefined} />}

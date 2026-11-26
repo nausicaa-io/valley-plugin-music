@@ -5,7 +5,7 @@ import { useMusic, useMusicCover } from './hooks'
 import { ArtistLinks } from './ArtistLinks'
 import { tracksForArtist } from './artists'
 import { coverCropStyle, resolveCoverPath, searchTracks } from './data'
-import { usePlaylistMenu, useSongMenu } from './SongMenu'
+import { useArtistMenu, usePlaylistMenu, useSongMenu } from './SongMenu'
 import type { Artist, Playlist, Track } from './types'
 import { musicCount, uiText } from './localization'
 import {
@@ -198,12 +198,13 @@ const ArtistRow: FC<{
   active?: boolean
   onOpen: (event: React.MouseEvent) => void
   onPlay: () => void
-}> = ({ artist, count, imageUrl: customImage, imageStyle, trackId, active = false, onOpen, onPlay }) => {
+  onMenu: (e: React.MouseEvent) => void
+}> = ({ artist, count, imageUrl: customImage, imageStyle, trackId, active = false, onOpen, onPlay, onMenu }) => {
   const { store, snap } = useMusic(false)
   const { url, ref } = useMusicCover(store, customImage ? undefined : trackId)
   const imageUrl = customImage ?? url
   return (
-    <div ref={ref} className="music-row nav" onClick={onOpen} onAuxClick={onMiddleClick(onOpen)} role="button" tabIndex={0}>
+    <div ref={ref} className="music-row nav" onClick={onOpen} onAuxClick={onMiddleClick(onOpen)} onContextMenu={onMenu} role="button" tabIndex={0}>
       <button
         className="music-row-play artist"
         title={uiText('auto.124eed498a01')}
@@ -309,6 +310,7 @@ export const Panel: FC = () => {
 
   const { openSongMenu, songEditor } = useSongMenu()
   const { openPlaylistMenu } = usePlaylistMenu()
+  const { openArtistMenu } = useArtistMenu()
   const [addingPlaylist, setAddingPlaylist] = React.useState(false)
   const [newPlName, setNewPlName] = React.useState('')
   const newPlRef = React.useRef<HTMLInputElement>(null)
@@ -359,6 +361,7 @@ export const Panel: FC = () => {
         active={!!snap.currentTrack && list.some(track => track.id === snap.currentTrack!.id)}
         onOpen={(e) => navigateOrOpenTab(e, store, { kind: 'artist', id: a.id }, () => store.showArtist(a.id))}
         onPlay={() => list.length && store.playQueue(list, 0, null)}
+        onMenu={(e) => openArtistMenu(e, list)}
       />
     )
   }

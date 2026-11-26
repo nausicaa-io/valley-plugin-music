@@ -108,3 +108,30 @@ export function usePlaylistMenu(): {
 
   return { openPlaylistMenu }
 }
+
+export function useArtistMenu(): {
+  openArtistMenu: (e: React.MouseEvent, tracks: Track[]) => void
+} {
+  const { store, snap } = useMusic(false)
+
+  const openArtistMenu = (e: React.MouseEvent, tracks: Track[]): void => {
+    e.preventDefault()
+    e.stopPropagation()
+    if (!store) return
+    const enabled = tracks.length > 0
+    const isCurrentlyPlaying = snap.isPlaying && !!snap.currentTrack && tracks.some((track) => track.id === snap.currentTrack!.id)
+    void api.ui.openMenu([
+      {
+        label: isCurrentlyPlaying ? uiText('auto.781961bc81c2') : uiText('auto.5d12bd53552c'),
+        icon: isCurrentlyPlaying ? <Pause /> : <Play />,
+        enabled,
+        onSelect: () => (isCurrentlyPlaying ? store.togglePlay() : store.playQueue(tracks, 0, null))
+      },
+      { label: uiText('auto.5b772b7bfd0a'), icon: <Shuffle />, enabled, onSelect: () => store.playShuffledQueue(tracks, null) },
+      { label: uiText('auto.3f661e5cfad7'), icon: <ListPlus />, enabled, onSelect: () => store.addTracksToQueue(tracks, 'next') },
+      { label: uiText('auto.f0ad6eb7a669'), icon: <ListPlus />, enabled, onSelect: () => store.addTracksToQueue(tracks, 'end') }
+    ], { x: e.clientX, y: e.clientY })
+  }
+
+  return { openArtistMenu }
+}

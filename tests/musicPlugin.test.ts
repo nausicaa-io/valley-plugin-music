@@ -2569,6 +2569,29 @@ describe('Music panel navigation and file actions', () => {
       dispose()
     }
   })
+
+  it('offers the playlist actions on a right-clicked artist row', async () => {
+    const { mock, dispose } = await renderPanel()
+    try {
+      const store = getStore()!
+      const queue = vi.spyOn(store, 'addTracksToQueue').mockImplementation(() => {})
+      const play = vi.spyOn(store, 'playQueue').mockImplementation(() => {})
+      const shuffle = vi.spyOn(store, 'playShuffledQueue').mockImplementation(() => {})
+      fireEvent.contextMenu(document.querySelector('[data-music-section="artists"] .music-row')!)
+      await waitFor(() => expect(mock.menus).toHaveLength(1))
+      const items = mock.menus[0]
+      expect(items.map((item) => item.label)).toEqual(['Play', 'Shuffle', 'Play Next', 'Play Last'])
+      for (const item of items) item.onSelect?.({ newTab: false })
+      const ids = (tracks: Track[]): string[] => tracks.map((entry) => entry.id)
+      expect(ids(play.mock.calls[0][0])).toEqual(['canopy'])
+      expect(play.mock.calls[0][2]).toBeNull()
+      expect(ids(shuffle.mock.calls[0][0])).toEqual(['canopy'])
+      expect(queue.mock.calls.map(([tracks, where]) => [ids(tracks), where])).toEqual([[['canopy'], 'next'], [['canopy'], 'end']])
+    } finally {
+      vi.restoreAllMocks()
+      dispose()
+    }
+  })
 })
 
 describe('artist helpers', () => {
