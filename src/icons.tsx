@@ -42,10 +42,6 @@ export const ListMusic = (p: IconProps): ReactElement => (
   <Svg {...p}><path d="M21 15V6" /><path d="M18.5 18a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z" /><path d="M12 12H3" /><path d="M16 6H3" /><path d="M12 18H3" /></Svg>
 )
 
-export const File = (p: IconProps): ReactElement => (
-  <Svg {...p}><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5Z" /><polyline points="14 2 14 8 20 8" /></Svg>
-)
-
 export const FolderOpen = (p: IconProps): ReactElement => (
   <Svg {...p}><path d="m6 14 1.5-3h11l3 6H5.5Z" /><path d="M3 5h6l2 2h8a2 2 0 0 1 2 2v2" /><path d="M3 5v14h2.5" /></Svg>
 )
