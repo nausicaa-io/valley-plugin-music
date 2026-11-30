@@ -358,6 +358,7 @@
   "music.fence.episodeNotFound": "Episode “{{name}}” not found.",
   "music.fence.openShow": "Open podcast",
   "music.fence.more": "{{count}} more",
+  "music.fence.position": "Playback position",
   "music.fence.shufflePlay": "Shuffle play",
   "music.examples.show": "Podcast show",
   "music.examples.episode": "Podcast episode",

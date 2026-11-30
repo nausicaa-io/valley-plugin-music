@@ -36,6 +36,8 @@ import type { Artist, Playlist, Track } from './types'
 import { episodeShowId, resumePosition, type PodcastShow } from './podcasts'
 import { ListMusic, Music, Pause, Play, Podcast, Shuffle, User } from './icons'
 import { musicCount, uiText } from './localization'
+import { CLOCK_INTERVAL_MS, livePosition, useScrubber } from './Player'
+import { visibleTimer } from './visibleTimer'
 
 const STYLE_ID = 'notes-music-fence-styles'
 
@@ -89,8 +91,17 @@ function ensureStyles(): void {
 .music-fence-play:disabled { opacity: .4; cursor: default; filter: none; }
 .music-fence-play svg { width: 12px; height: 12px; fill: currentColor; stroke: none; }
 .music-fence-play.is-play svg { margin-left: 2px; }
-.music-fence-progress { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: color-mix(in srgb, var(--accent-color) 16%, transparent); }
-.music-fence-progress > span { display: block; height: 100%; background: var(--accent-color); }
+.music-fence-scrub { display: flex; align-items: center; gap: 8px; padding: 0 12px 7px; margin-top: -3px; }
+.music-fence-scrub .tm { flex: none; min-width: 26px; font-size: 0.625rem; color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
+.music-fence-scrub .tm.end { text-align: right; }
+.music-fence-scrub input[type='range'] { -webkit-appearance: none; appearance: none; flex: 1; min-width: 0; height: 14px; margin: 0; padding: 0; background: transparent; cursor: pointer; }
+.music-fence-scrub input[type='range']:focus:not(:focus-visible) { outline: none; }
+.music-fence-scrub input[type='range']::-webkit-slider-runnable-track { height: 2px; border-radius: 2px;
+  background: linear-gradient(to right, var(--accent-color) var(--played, 0%), var(--container-color-light) var(--played, 0%)); }
+.music-fence-scrub input[type='range']::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 10px; height: 10px; border-radius: 50%;
+  background: var(--accent-color); margin-top: -4px; }
+.music-fence-scrub.idle input[type='range'] { cursor: default; }
+.music-fence-scrub.idle input[type='range']::-webkit-slider-thumb { visibility: hidden; }
 .music-fence-rows { border-top: 1px solid var(--border-light); }
 .music-fence-row { display: flex; align-items: center; gap: 8px; padding: 5px 12px; cursor: pointer; }
 .music-fence-row:hover { background: var(--hover-bg); }
@@ -260,12 +271,51 @@ const PlayButton: FC<{ playing: boolean; disabled?: boolean; onClick: () => void
   )
 }
 
-/** Live position of the playing item; the only part of a card that follows the clock. */
-const LiveProgress: FC<{ fallbackDuration: number }> = ({ fallbackDuration }) => {
-  const { snap } = useMusic(true)
-  const duration = snap.duration || fallbackDuration
-  const fraction = duration > 0 ? Math.min(1, snap.currentTime / duration) : 0
-  return <span className="music-fence-progress" aria-hidden><span style={{ width: `${fraction * 100}%` }} /></span>
+/** The slider row of a card whose item is not loaded: a grey placeholder at the same height, so starting playback never resizes the card. */
+const IdleScrub: FC<{ position?: number; duration: number }> = ({ position = 0, duration }) => (
+  <div className="music-fence-scrub idle" aria-hidden>
+    <span className="tm">{formatTime(position)}</span>
+    <input type="range" min={0} max={1} value={0} disabled tabIndex={-1} readOnly style={{ '--played': '0%' } as React.CSSProperties} />
+    <span className="tm end">{formatTime(duration)}</span>
+  </div>
+)
+
+/** Time, slider and length of the playing item, like the sidebar player's; the only part of a card that follows the clock. */
+const FenceScrub: FC<{ fallbackDuration: number }> = ({ fallbackDuration }) => {
+  const { store, snap } = useMusic(true)
+  const { isPlaying, buffering } = snap
+  const total = snap.duration || fallbackDuration
+  const rootRef = React.useRef<HTMLDivElement>(null)
+  const [, updateClock] = React.useState(0)
+  React.useEffect(() => {
+    if (!isPlaying || buffering) return
+    return visibleTimer(rootRef.current?.ownerDocument ?? document, () => updateClock(value => value + 1), CLOCK_INTERVAL_MS, rootRef.current)
+  }, [isPlaying, buffering])
+  const scrubber = useScrubber(value => store?.seek(value) ?? Promise.resolve())
+  const shownTime = Math.min(scrubber.value ?? livePosition(snap, total), total || 0)
+  const played = total > 0 ? (shownTime / total) * 100 : 0
+  return (
+    <div ref={rootRef} className="music-fence-scrub" onClick={(e) => e.stopPropagation()}>
+      <span className="tm">{formatTime(shownTime)}</span>
+      <input
+        type="range"
+        min={0}
+        max={total || 1}
+        step="any"
+        value={shownTime}
+        disabled={total <= 0}
+        aria-label={uiText('music.fence.position')}
+        onPointerDown={scrubber.grab}
+        onPointerUp={scrubber.release}
+        onPointerCancel={scrubber.release}
+        onLostPointerCapture={scrubber.release}
+        onBlur={scrubber.release}
+        onChange={(e) => scrubber.change(Number(e.target.value))}
+        style={{ '--played': `${played}%` } as React.CSSProperties}
+      />
+      <span className="tm end">{formatTime(total)}</span>
+    </div>
+  )
 }
 
 const Head: FC<{
@@ -276,8 +326,7 @@ const Head: FC<{
   openLabel: string
   onOpen: () => void
   actions: ReactNode
-  progress?: ReactNode
-}> = ({ kind, title, sub, art, openLabel, onOpen, actions, progress }) => (
+}> = ({ kind, title, sub, art, openLabel, onOpen, actions }) => (
   <div className="music-fence-head">
     {art}
     <div className="music-fence-meta" role="link" tabIndex={0} title={openLabel} onClick={onOpen} onKeyDown={(e) => { if (e.key === 'Enter') onOpen() }}>
@@ -285,7 +334,6 @@ const Head: FC<{
       <span className="music-fence-sub">{sub ? `${kind} · ${sub}` : kind}</span>
     </div>
     <div className="music-fence-actions">{actions}</div>
-    {progress}
   </div>
 )
 
@@ -369,8 +417,8 @@ const SongCard: FC<{ store: MusicStore; snap: MusicSnapshot; track: Track }> = (
         openLabel={uiText('auto.2a2cb420f9c1')}
         onOpen={open}
         actions={<PlayButton playing={playing} onClick={toggle} />}
-        progress={active ? <LiveProgress fallbackDuration={track.duration || 0} /> : null}
       />
+      {active ? <FenceScrub fallbackDuration={track.duration || 0} /> : <IdleScrub duration={track.duration || 0} />}
     </Card>
   )
 }
@@ -397,12 +445,8 @@ const EpisodeCard: FC<{ store: MusicStore; snap: MusicSnapshot; track: Track }> 
         openLabel={uiText('music.fence.openShow')}
         onOpen={() => { if (show) store.showPodcastShow(show.id) }}
         actions={<PlayButton playing={playing} onClick={toggle} />}
-        progress={active
-          ? <LiveProgress fallbackDuration={duration} />
-          : position > 0 && duration > 0
-            ? <span className="music-fence-progress" aria-hidden><span style={{ width: `${Math.min(1, position / duration) * 100}%` }} /></span>
-            : null}
       />
+      {active ? <FenceScrub fallbackDuration={duration} /> : <IdleScrub position={position} duration={duration} />}
     </Card>
   )
 }
@@ -444,6 +488,7 @@ const ListCard: FC<{
           <PlayButton playing={playing} disabled={!tracks.length} onClick={toggle} />
         </>}
       />
+      {active ? <FenceScrub fallbackDuration={snap.currentTrack?.duration || 0} /> : <IdleScrub duration={tracks[0]?.duration || 0} />}
       {tracks.length > 0 && (
         <Rows
           store={store}
@@ -468,13 +513,12 @@ const ShowCard: FC<{ store: MusicStore; snap: MusicSnapshot; show: PodcastShow; 
   const playing = active && snap.isPlaying
   const play = (index: number): void => store.playEpisodes(show.episodes, index)
   // Play the show: resume its most recently listened episode, else the newest.
-  const resume = (): void => {
-    const recent = show.episodes
-      .map((episode, index) => ({ index, progress: snap.episodeProgress[episode.id] }))
-      .filter((entry) => resumePosition(entry.progress) > 0)
-      .sort((a, b) => b.progress!.updatedAt.localeCompare(a.progress!.updatedAt))[0]
-    play(recent?.index ?? 0)
-  }
+  const recent = show.episodes
+    .map((episode, index) => ({ index, progress: snap.episodeProgress[episode.id] }))
+    .filter((entry) => resumePosition(entry.progress) > 0)
+    .sort((a, b) => b.progress!.updatedAt.localeCompare(a.progress!.updatedAt))[0]
+  const next = show.episodes[recent?.index ?? 0]
+  const resume = (): void => play(recent?.index ?? 0)
   const toggle = (): void => (active ? store.togglePlay() : show.episodes.length ? resume() : undefined)
   const open = (): void => store.showPodcastShow(show.id)
   const src = show.coverPath ? assetUrlForRelPath(show.coverPath) : null
@@ -489,6 +533,9 @@ const ShowCard: FC<{ store: MusicStore; snap: MusicSnapshot; show: PodcastShow; 
         onOpen={open}
         actions={<PlayButton playing={playing} disabled={!show.episodes.length} onClick={toggle} />}
       />
+      {active
+        ? <FenceScrub fallbackDuration={snap.currentTrack?.duration || 0} />
+        : <IdleScrub position={resumePosition(recent?.progress)} duration={recent?.progress?.duration || next?.duration || 0} />}
       {show.episodes.length > 0 && (
         <Rows
           store={store}

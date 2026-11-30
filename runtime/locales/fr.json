@@ -358,6 +358,7 @@
   "music.fence.episodeNotFound": "Épisode « {{name}} » introuvable.",
   "music.fence.openShow": "Ouvrir le podcast",
   "music.fence.more": "{{count}} de plus",
+  "music.fence.position": "Position de lecture",
   "music.fence.shufflePlay": "Lecture aléatoire",
   "music.examples.show": "Podcast",
   "music.examples.episode": "Épisode de podcast",

@@ -358,6 +358,7 @@
   "music.fence.episodeNotFound": "Folge „{{name}}“ nicht gefunden.",
   "music.fence.openShow": "Podcast öffnen",
   "music.fence.more": "{{count}} weitere",
+  "music.fence.position": "Wiedergabeposition",
   "music.fence.shufflePlay": "Zufällig abspielen",
   "music.examples.show": "Podcast",
   "music.examples.episode": "Podcast-Folge",

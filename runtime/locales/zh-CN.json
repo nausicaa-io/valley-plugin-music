@@ -358,6 +358,7 @@
   "music.fence.episodeNotFound": "未找到单集“{{name}}”。",
   "music.fence.openShow": "打开播客",
   "music.fence.more": "还有 {{count}} 个",
+  "music.fence.position": "播放位置",
   "music.fence.shufflePlay": "随机播放",
   "music.examples.show": "播客节目",
   "music.examples.episode": "播客单集",

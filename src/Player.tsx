@@ -43,7 +43,7 @@ import {
  * queues a backlog of backend round trips. The local value is released once the
  * final seek has landed, so the thumb never snaps back to a stale position.
  */
-function useScrubber(seek: (value: number) => Promise<unknown>): {
+export function useScrubber(seek: (value: number) => Promise<unknown>): {
   value: number | null
   change: (value: number) => void
   grab: () => void
@@ -83,7 +83,7 @@ function useScrubber(seek: (value: number) => Promise<unknown>): {
   return { value, change, grab, release }
 }
 
-const CLOCK_INTERVAL_MS = 250
+export const CLOCK_INTERVAL_MS = 250
 
 /**
  * The video, mounted afresh for every loaded source. The host announces a new source before its player has switched,
@@ -96,7 +96,7 @@ function useVideoSurface(sessionId: string | null, source: string | null): React
 }
 
 /** Where playback is right now, extrapolated from the last sample. */
-function livePosition(snap: MusicSnapshot, total: number): number {
+export function livePosition(snap: MusicSnapshot, total: number): number {
   return playbackPosition({ position: snap.currentTime, duration: total, rate: snap.playbackRate, playing: snap.isPlaying, buffering: snap.buffering, sampleAgeMs: snap.playbackSampleAge }, snap.playbackSampledAt)
 }
 

@@ -358,6 +358,7 @@
   "music.fence.episodeNotFound": "No se encontró el episodio «{{name}}».",
   "music.fence.openShow": "Abrir pódcast",
   "music.fence.more": "{{count}} más",
+  "music.fence.position": "Posición de reproducción",
   "music.fence.shufflePlay": "Reproducir aleatoriamente",
   "music.examples.show": "Pódcast",
   "music.examples.episode": "Episodio de pódcast",

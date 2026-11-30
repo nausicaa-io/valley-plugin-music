@@ -7,6 +7,7 @@ import {
   applyDeleteSong,
   computeLibrarySync,
   dedupeHistory,
+  formatTime,
   mediaFilesInFolder,
   mostListened,
   resolveCoverPath,
@@ -3421,6 +3422,37 @@ describe('music code block', () => {
     } finally { await disposeStore(mock.api, store) }
   })
 
+  it('shows a time slider on the playing card that seeks the player', async () => {
+    const a = { ...track('a', 'Music/a.mp3'), title: 'Alder', artist: 'Forest Duo', duration: 200 }
+    const mock = createMockValleyApi({ settings: { musicPath: 'Music' }, tracks: [a], playlists: [{ id: 'forest', name: 'Forest Mix', songIds: [a.id] }], indexEntries: [asset(a.file)] })
+    const store = createRuntimeStore(mock)
+    try {
+      await vi.waitFor(() => expect(store.getSnapshot().loading).toBe(false))
+      const song = render(React.createElement(MusicFence, { code: 'song: Alder' }))
+      const artist = render(React.createElement(MusicFence, { code: 'artist: Forest Duo' }))
+      await vi.waitFor(() => expect(song.container.querySelector('.music-fence-card')).not.toBeNull())
+      expect(song.container.querySelectorAll('.music-fence-scrub.idle')).toHaveLength(1)
+      expect(artist.container.querySelectorAll('.music-fence-scrub.idle')).toHaveLength(1)
+      expect(song.container.querySelector<HTMLInputElement>('.music-fence-scrub.idle input')).toBeDisabled()
+      await act(async () => { fireEvent.click(song.container.querySelector('.music-fence-play')!) })
+      await vi.waitFor(() => expect(store.getSnapshot().currentTrack?.id).toBe('a'))
+      await act(async () => { await store.flushPersistence() })
+      expect(artist.container.querySelectorAll('.music-fence-scrub:not(.idle)')).toHaveLength(1)
+      expect(song.container.querySelectorAll('.music-fence-scrub')).toHaveLength(1)
+      const scrub = song.container.querySelector('.music-fence-scrub:not(.idle)')!
+      expect(scrub.querySelectorAll('.tm')[1]?.textContent).toBe(formatTime(store.getSnapshot().duration || 200))
+      const slider = scrub.querySelector<HTMLInputElement>('input[type="range"]')!
+      const seek = vi.mocked(media.get(mock)!.player.seek)
+      seek.mockClear()
+      fireEvent.pointerDown(slider)
+      fireEvent.change(slider, { target: { value: '90' } })
+      fireEvent.pointerUp(slider)
+      expect(scrub.querySelectorAll('.tm')[0]?.textContent).toBe(formatTime(90))
+      await act(async () => { await store.flushPersistence() })
+      await vi.waitFor(() => expect(seek).toHaveBeenLastCalledWith(90))
+    } finally { await disposeStore(mock.api, store) }
+  })
+
   it('embeds a podcast with its episodes and a single episode', async () => {
     const one: Track = { id: 'e1', title: 'Why Night', artist: 'Host', album: 'Night Shift', file: 'Podcasts/Night Shift/01 Why Night.mp3', duration: 1800 }
     const two: Track = { id: 'e2', title: 'Coffee', artist: 'Host', album: 'Night Shift', file: 'Podcasts/Night Shift/02 Coffee.mp3', duration: 1200 }
@@ -3440,7 +3472,7 @@ describe('music code block', () => {
       const episode = render(React.createElement(MusicFence, { code: 'episode: Why Night' }))
       await vi.waitFor(() => expect(episode.container.querySelector('.music-fence-sub')?.textContent).toMatch(/^Episode · /))
       expect(episode.container.querySelector('.music-fence-sub')?.textContent).toContain('Night Shift')
-      expect(episode.container.querySelector<HTMLElement>('.music-fence-progress > span')?.style.width).toBe(`${(600 / 1800) * 100}%`)
+      expect([...episode.container.querySelectorAll('.music-fence-scrub.idle .tm')].map(el => el.textContent)).toEqual([formatTime(600), formatTime(1800)])
       await act(async () => { fireEvent.click(episode.container.querySelector('.music-fence-play')!) })
       await vi.waitFor(() => expect(store.getSnapshot().currentTrack?.id).toBe('e1'))
       await act(async () => { await store.flushPersistence() })
