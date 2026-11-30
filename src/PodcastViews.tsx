@@ -2,7 +2,7 @@ import { React, api } from './runtime'
 import type { FC, ReactNode } from 'react'
 import type { MainWorkspaceViewProps } from '@valley/plugin-sdk'
 import { assetUrlForRelPath } from '@valley/plugin-sdk/fileTypes'
-import { useMusic, useMusicCover } from './hooks'
+import { useMusic, useMusicCover, useMusicStore } from './hooks'
 import { useSongMenu } from './SongMenu'
 import { coverCropStyle, formatTime } from './data'
 import { CoverActions, CoverPicker } from './Page'
@@ -68,7 +68,7 @@ const ShowArt: FC<{ show: PodcastShow; className: string; emptyClassName: string
 }
 
 const EpisodeCover: FC<{ track: Track; show?: PodcastShow; size?: number }> = ({ track, show, size = 32 }) => {
-  const { store } = useMusic(false)
+  const store = useMusicStore()
   const { url, ref } = useMusicCover(store, track.id)
   const src = url ?? (show?.coverPath ? assetUrlForRelPath(show.coverPath) : null)
   return (

@@ -1,6 +1,6 @@
 import { React } from './runtime'
 import type { FC, ReactNode } from 'react'
-import { useMusic } from './hooks'
+import { useMusicStore } from './hooks'
 import { trackArtists } from './artists'
 import type { Track } from './types'
 import { uiText } from './localization'
@@ -16,7 +16,7 @@ import { isNewTabClick, onMiddleClick, openPageTargetInNewTab, usePageNavigator 
  * song has no artist.
  */
 export const ArtistLinks: FC<{ track: Track; fallback?: string }> = ({ track, fallback }) => {
-  const { store } = useMusic()
+  const store = useMusicStore()
   // Inside a pinned tab the link moves that tab; elsewhere it drives the main page.
   const nav = usePageNavigator(store)
   const names = trackArtists(track)

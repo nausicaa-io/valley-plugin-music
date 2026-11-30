@@ -2,7 +2,7 @@ import { assetUrlForRelPath } from '@valley/plugin-sdk/fileTypes'
 import { visibleTimer } from './visibleTimer'
 import { api, React } from './runtime'
 import type { FC } from 'react'
-import { useMusic, useMusicCover } from './hooks'
+import { useMusic, useMusicCover, useMusicStore } from './hooks'
 import { useSongMenu } from './SongMenu'
 import { CoverPlaceholder } from './Panel'
 import { ArtistLinks } from './ArtistLinks'
@@ -206,7 +206,7 @@ const PlayerPlayButton: FC = () => {
 }
 
 const CoverThumb: FC<{ trackId: string; fallback?: string | null }> = ({ trackId, fallback }) => {
-  const { store } = useMusic(false)
+  const store = useMusicStore()
   const { url: embedded, ref } = useMusicCover(store, trackId)
   const url = embedded ?? fallback ?? null
   return (
@@ -529,7 +529,7 @@ function formatRate(rate: number): string {
 
 /** Show notes typed straight into the sidebar; saved to the episode's description when the field loses focus. */
 const ShowNotesField: FC<{ track: Track }> = ({ track }) => {
-  const { store } = useMusic(false)
+  const store = useMusicStore()
   const saved = track.details?.description ?? ''
   const [draft, setDraft] = React.useState(saved)
   const [error, setError] = React.useState('')

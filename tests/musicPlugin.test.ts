@@ -597,6 +597,66 @@ describe('MusicStore', () => {
     } finally { await store.dispose() }
   })
 
+  it('rereads only the dataset a like or a recorded play changed and keeps unchanged tracks', async () => {
+    const tracks = [
+      { id: 'a', title: 'Alpha', artist: 'Nova', file: 'Music/a.mp3' },
+      { id: 'b', title: 'Beta', artist: 'Nova', file: 'Music/b.mp3', details: { genre: 'Jazz' } }
+    ] as Track[]
+    const mock = createMockValleyApi({ tracks, history: [{ songId: 'a', playedAt: '2026-01-01T00:00:00.000Z' }] })
+    const dataset = mock.api.data.dataset.bind(mock.api.data)
+    const reads: string[] = []
+    vi.spyOn(mock.api.data, 'dataset').mockImplementation(id => {
+      const handle = dataset(id)
+      return { ...handle, query: (query: Parameters<typeof handle.query>[0]) => { reads.push(id); return handle.query(query) } }
+    })
+    const store = new MusicStore(mock.api)
+    try {
+      await vi.waitFor(() => expect(store.getSnapshot()).toMatchObject({ loading: false }))
+      await vi.waitFor(() => expect(store.getSnapshot().tracks).toHaveLength(2))
+      const before = store.getSnapshot()
+      reads.length = 0
+      await store.toggleFavorite('a')
+      await vi.waitFor(() => expect(store.getSnapshot().favorites.has('a')).toBe(true))
+      expect(new Set(reads)).toEqual(new Set(['music.tracks']))
+      const liked = store.getSnapshot()
+      expect(liked.tracks[1]).toBe(before.tracks[1])
+      expect(liked.tracks[0]).not.toBe(before.tracks[0])
+      reads.length = 0
+      await act(async () => { await dataset('music.play_events').insert({ id: 'play:new', songId: 'b', playedAt: '2026-01-02T00:00:00.000Z' } as DatasetRecord) })
+      await vi.waitFor(() => expect(store.getSnapshot().history.map(track => track.id)).toEqual(['b', 'a']))
+      // The testkit also notifies other datasets' subscribers of the insert; the host notifies only the touched one.
+      expect(reads).toContain('music.play_events')
+      expect(reads.filter(id => !['music.play_events', 'music.tracks'].includes(id))).toEqual([])
+      expect(store.getSnapshot().tracks).toBe(liked.tracks)
+    } finally { await store.dispose() }
+  })
+
+  it('reads only a newly recorded play and rereads the whole history for a row out of order', async () => {
+    const tracks = [{ id: 'a', title: 'Alpha', artist: 'Nova', file: 'Music/a.mp3' }, { id: 'b', title: 'Beta', artist: 'Nova', file: 'Music/b.mp3' }] as Track[]
+    const mock = createMockValleyApi({ tracks })
+    mock.datasets.set('music.play_events', [{ id: 'play:1000:a', songId: 'a', playedAt: '2026-01-01T00:00:00.000Z' }])
+    const dataset = mock.api.data.dataset.bind(mock.api.data)
+    const queries: string[] = []
+    vi.spyOn(mock.api.data, 'dataset').mockImplementation(id => {
+      const handle = dataset(id)
+      return { ...handle, query: (query: Parameters<typeof handle.query>[0]) => { queries.push(id); return handle.query(query) } }
+    })
+    const store = new MusicStore(mock.api)
+    try {
+      await vi.waitFor(() => expect(store.getSnapshot()).toMatchObject({ loading: false }))
+      await vi.waitFor(() => expect(store.getSnapshot().history.map(track => track.id)).toEqual(['a']))
+      queries.length = 0
+      await act(async () => { await dataset('music.play_events').insert({ id: 'play:2000:b', songId: 'b', playedAt: '2026-01-02T00:00:00.000Z' }) })
+      await vi.waitFor(() => expect(store.getSnapshot().history.map(track => track.id)).toEqual(['b', 'a']))
+      expect(queries).not.toContain('music.play_events')
+      expect(store.getSnapshot().topPlayed.map(entry => entry.track.id)).toEqual(['a', 'b'])
+      await act(async () => { await dataset('music.play_events').insert({ id: 'play:0500:b', songId: 'b', playedAt: '2025-12-31T00:00:00.000Z' }) })
+      await vi.waitFor(() => expect(queries).toContain('music.play_events'))
+      await vi.waitFor(() => expect(store.getSnapshot().topPlayed).toEqual([expect.objectContaining({ plays: 2 }), expect.objectContaining({ plays: 1 })]))
+      expect(store.getSnapshot().history.map(track => track.id)).toEqual(['b', 'a'])
+    } finally { await store.dispose() }
+  })
+
   it('waits for complete path hydration before marking tracks missing or resolving covers', async () => {
     const song = track('a', 'Music/a.mp3')
     const entries = [...Array.from({ length: 128 }, (_, i) => asset(`Music/Notes/${i}.md`)), asset(song.file), asset('Music/Images/cover.png'), asset('Notes/outside.md')]
@@ -2674,6 +2734,8 @@ describe('MusicStore artist pages', () => {
         ])
       )
       expect(artistsOf(mock)).toHaveLength(2)
+      expect(artistsOf(mock).map(artist => ({ ...artist })).sort((a, b) => a.name.localeCompare(b.name))).toEqual(
+        ['Chanterelle Ensemble', 'Moss Ensemble'].map(name => ({ id: store.getSnapshot().artists.find(artist => artist.name === name)!.id, name, image: null, bio: null, aliases: [] })))
       const chanterelle = store.getSnapshot().artists.find((a) => a.name === 'Chanterelle Ensemble')!
       expect(store.artistSummary(chanterelle.id)?.tracks.map((t) => t.id).sort()).toEqual(['s1', 's2'])
     } finally {
@@ -2861,6 +2923,34 @@ describe('Music song editing and presentation', () => {
       await expect(store.updateTrack(song.id, { ...values, title: ' ' })).rejects.toThrow()
       expect(tracksOf(mock)[0].title).toBe(values.title)
     } finally { await dispose() }
+  })
+
+  it('updates a song row on its own like, play and pause and leaves the other rows unchanged', async () => {
+    const song = { ...track('canopy', 'Music/canopy.mp4'), title: 'Canopy', artist: 'Forest Duo', duration: 120 }
+    const other = { ...track('moss', 'Music/moss.mp4'), title: 'Moss', artist: 'Moss Ensemble', duration: 90 }
+    const mock = createMockValleyApi({ tracks: [song, other], indexEntries: [asset(song.file), asset(other.file)] })
+    const dispose = register(mock.api)
+    const store = getStore()!
+    try {
+      await vi.waitFor(() => expect(store.getSnapshot().loading).toBe(false))
+      const view = render(React.createElement(Page, { navigation: { setController: vi.fn() } }))
+      const row = (id: string) => view.container.querySelector<HTMLElement>(`.music-song-list .music-row[data-track-id="${id}"]`)!
+      await vi.waitFor(() => expect(row('moss')).toBeTruthy())
+      const mossTitle = row('moss').querySelector('.music-row-title')
+      await act(async () => { await store.toggleFavorite('canopy') })
+      await vi.waitFor(() => expect(row('canopy').querySelector('.music-row-fav')).toHaveClass('on'))
+      expect(row('moss').querySelector('.music-row-fav')).not.toHaveClass('on')
+      await act(async () => { store.playTrack(store.getSnapshot().tracks.find(item => item.id === 'canopy')!); await store.flushPersistence() })
+      await vi.waitFor(() => expect(row('canopy')).toHaveClass('active'))
+      expect(row('canopy').querySelector('.music-row-wave')).not.toHaveClass('paused')
+      expect(row('canopy').querySelector('.music-row-play')).toHaveAttribute('aria-label', uiText('auto.781961bc81c2'))
+      await act(async () => { store.pause(); await store.flushPersistence() })
+      await vi.waitFor(() => expect(row('canopy').querySelector('.music-row-wave')).toHaveClass('paused'))
+      expect(row('canopy').querySelector('.music-row-play')).toHaveAttribute('aria-label', uiText('auto.5d12bd53552c'))
+      expect(row('moss')).not.toHaveClass('active')
+      expect(row('moss').querySelector('.music-row-title')).toBe(mossTitle)
+      expect(row('moss').querySelector('.music-row-play')).toHaveAttribute('aria-label', uiText('auto.5d12bd53552c'))
+    } finally { cleanup(); await dispose() }
   })
 
   it('mounts Edit song within the originating view and cancels without changing the library', async () => {

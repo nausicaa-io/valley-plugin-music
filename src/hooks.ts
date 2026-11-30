@@ -77,6 +77,16 @@ export function useMusic(observeClock = true): { store: MusicStore | null; snap:
   return { store, snap }
 }
 
+/** The store alone, for views that render nothing from the snapshot (one per list row): no subscription. */
+export const useMusicStore = (): MusicStore | null => getStore()
+
+/** One row's own state from the snapshot, re-rendering the row only when that value changes. */
+export function useMusicSelector<T>(select: (snap: MusicSnapshot) => T): T {
+  const store = getStore()
+  const read = React.useCallback(() => select(store?.getSnapshot() ?? EMPTY), [store, select])
+  return React.useSyncExternalStore(store ? store.subscribe : noopSubscribe, read)
+}
+
 /** Lazy by default, for long lists. `eager` is for the now-playing artwork, which is always wanted and never waits on the observer. */
 export function useMusicCover(store: MusicStore | null, trackId?: string, { eager = false }: { eager?: boolean } = {}): { url: string | null; ref: (element: HTMLElement | null) => void } {
   const [element, ref] = React.useState<HTMLElement | null>(null)

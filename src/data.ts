@@ -17,6 +17,27 @@ export function formatTime(seconds: number): string {
   return `${m}:${String(s).padStart(2, '0')}`
 }
 
+function sameValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false
+  const left = a as Record<string, unknown>, right = b as Record<string, unknown>
+  const keys = Object.keys(left)
+  if (keys.length !== Object.keys(right).length) return false
+  return keys.every(key => Object.prototype.hasOwnProperty.call(right, key) && sameValue(left[key], right[key]))
+}
+
+/** Reread tracks keep the previous object of every unchanged track, and the previous list when nothing changed, so views can skip them. */
+export function keepUnchanged(rows: Track[], previousById: ReadonlyMap<string, Track>, previous: readonly Track[]): Track[] {
+  let same = rows.length === previous.length
+  const next = rows.map((row, index) => {
+    const kept = previousById.get(row.id)
+    const value = kept && sameValue(kept, row) ? kept : row
+    if (value !== previous[index]) same = false
+    return value
+  })
+  return same ? previous as Track[] : next
+}
+
 /** Resolve a playlist's ordered tracks from its inline `songIds`. */
 export function resolvePlaylistTracks(songIds: string[], byId: Map<string, Track>): Track[] {
   return songIds.map((id) => byId.get(id)).filter((t): t is Track => Boolean(t))

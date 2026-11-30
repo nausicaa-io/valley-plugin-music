@@ -1,12 +1,13 @@
-import { React } from './runtime'
+import { React, api } from './runtime'
 import type { FC, ReactNode } from 'react'
 import { assetUrlForRelPath } from '@valley/plugin-sdk/fileTypes'
-import { useMusic, useMusicCover } from './hooks'
+import { useMusic, useMusicCover, useMusicSelector, useMusicStore } from './hooks'
 import { ArtistLinks } from './ArtistLinks'
 import { tracksForArtist } from './artists'
 import { coverCropStyle, resolveCoverPath, searchTracks } from './data'
 import { useArtistMenu, usePlaylistMenu, useSongMenu } from './SongMenu'
 import type { Artist, Playlist, Track } from './types'
+import type { MusicSnapshot } from './store'
 import { musicCount, uiText } from './localization'
 import {
   ChevronDown,
@@ -41,7 +42,7 @@ export const CoverImg: FC<React.ImgHTMLAttributes<HTMLImageElement> & { fallback
 }
 
 export const Cover: FC<{ trackId?: string; size?: number }> = ({ trackId, size = 32 }) => {
-  const { store } = useMusic(false)
+  const store = useMusicStore()
   const { url, ref } = useMusicCover(store, trackId)
   return (
     <span ref={ref} className={`music-cover ${url ? '' : 'music-cover-empty'}`} style={{ display: 'grid', width: size, height: size }}>
@@ -56,16 +57,50 @@ export const Cover: FC<{ trackId?: string; size?: number }> = ({ trackId, size =
  * the content page to this song; without it (the content page) the row only
  * plays. `data-track-id` lets the page scroll to / flash this row.
  */
-export const SongRow: FC<{
+type SongRowProps = {
   track: Track
   onPlay: () => void
   onOpen?: (event: React.MouseEvent) => void
   onMenu?: (e: React.MouseEvent, track: Track) => void
-}> = ({ track, onPlay, onOpen, onMenu }) => {
-  const { store, snap } = useMusic(false)
-  const active = snap.currentTrack?.id === track.id
-  const missing = snap.missing.has(track.id)
-  const actionLabel = active && snap.isPlaying ? uiText('auto.781961bc81c2') : uiText('auto.5d12bd53552c')
+}
+
+const ROW_ACTIVE = 1, ROW_PLAYING = 2, ROW_MISSING = 4, ROW_FAVORITE = 8
+
+/** Long lists render one row per song: each row keeps its latest handlers and re-renders only when its own song or state changes. */
+export const SongRow: FC<SongRowProps> = (props) => {
+  const latest = React.useRef(props)
+  React.useLayoutEffect(() => { latest.current = props })
+  const handlers = React.useMemo(() => ({
+    play: () => latest.current.onPlay(),
+    open: (event: React.MouseEvent) => latest.current.onOpen?.(event),
+    menu: (event: React.MouseEvent, track: Track) => latest.current.onMenu?.(event, track)
+  }), [])
+  const View = songRowView()
+  return <View track={props.track} handlers={handlers} canOpen={Boolean(props.onOpen)} canMenu={Boolean(props.onMenu)} language={api.ui.language()} />
+}
+
+type SongRowViewProps = {
+  track: Track
+  handlers: { play: () => void; open: (event: React.MouseEvent) => void; menu: (event: React.MouseEvent, track: Track) => void }
+  canOpen: boolean
+  canMenu: boolean
+  language: string
+}
+
+let memoSongRowView: FC<SongRowViewProps> | null = null
+const songRowView = (): FC<SongRowViewProps> => (memoSongRowView ??= React.memo(SongRowView))
+
+const SongRowView: FC<SongRowViewProps> = ({ track, handlers, canOpen, canMenu }) => {
+  const store = useMusicStore()
+  const select = React.useCallback((snap: MusicSnapshot) => {
+    const active = snap.currentTrack?.id === track.id
+    return (active ? ROW_ACTIVE : 0) | (active && snap.isPlaying ? ROW_PLAYING : 0) | (snap.missing.has(track.id) ? ROW_MISSING : 0) | (snap.favorites.has(track.id) ? ROW_FAVORITE : 0)
+  }, [track.id])
+  const state = useMusicSelector(select)
+  const active = Boolean(state & ROW_ACTIVE), playing = Boolean(state & ROW_PLAYING)
+  const onOpen = canOpen ? handlers.open : undefined
+  const onPlay = handlers.play
+  const actionLabel = playing ? uiText('auto.781961bc81c2') : uiText('auto.5d12bd53552c')
   const onAction = active ? () => store?.togglePlay() : onPlay
   return (
     <div
@@ -74,7 +109,7 @@ export const SongRow: FC<{
       onClick={onOpen}
       onAuxClick={onOpen ? onMiddleClick(onOpen) : undefined}
       onDoubleClick={onOpen ? undefined : onPlay}
-      onContextMenu={onMenu ? (e) => onMenu(e, track) : undefined}
+      onContextMenu={canMenu ? (e) => handlers.menu(e, track) : undefined}
       role="button"
       tabIndex={0}
     >
@@ -89,13 +124,13 @@ export const SongRow: FC<{
       >
         <Cover trackId={track.id} />
         {active && (
-          <span className={`music-row-wave ${snap.isPlaying ? '' : 'paused'}`}>
+          <span className={`music-row-wave ${playing ? '' : 'paused'}`}>
             <span className="music-row-wave-bar" />
             <span className="music-row-wave-bar" />
             <span className="music-row-wave-bar" />
           </span>
         )}
-        <span className="music-row-playicon">{active && snap.isPlaying ? <Pause /> : <Play />}</span>
+        <span className="music-row-playicon">{playing ? <Pause /> : <Play />}</span>
       </button>
       <div className="music-row-meta">
         <span className="music-row-title">{track.title}</span>
@@ -103,13 +138,13 @@ export const SongRow: FC<{
           <ArtistLinks track={track} fallback={track.file.split('/').pop()} />
         </span>
       </div>
-      {missing && (
+      {state & ROW_MISSING ? (
         <span className="music-row-missing" title={uiText('auto.2e9bf2bca95b')}>
           <AlertTriangle />
         </span>
-      )}
+      ) : null}
       <button
-        className={`music-row-fav ${snap.favorites.has(track.id) ? 'on' : ''}`}
+        className={`music-row-fav ${state & ROW_FAVORITE ? 'on' : ''}`}
         title={uiText('auto.9704b6631f6a')}
         aria-label={uiText('auto.9704b6631f6a')}
         onClick={(e) => {

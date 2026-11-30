@@ -1,7 +1,7 @@
 import { MusicLibrary, conflict } from './library'
 import { uiText } from './localization'
 import type { DataRecord } from '@valley/plugin-sdk/types'
-import type { DatasetBatchOperation, DatasetKey, DatasetRecord, DatasetTransactionOperation, DatasetWhere } from '@valley/plugin-sdk'
+import type { DatasetBatchOperation, DatasetChangeEvent, DatasetKey, DatasetRecord, DatasetTransactionOperation, DatasetWhere } from '@valley/plugin-sdk'
 import type {
   ValleyPluginApi,
   WorkspaceViewStateProvider
@@ -10,6 +10,7 @@ import { assetUrlForRelPath } from '@valley/plugin-sdk/fileTypes'
 import { normalizeRelPath } from '@valley/plugin-sdk/paths'
 import {
   dedupeHistory,
+  keepUnchanged,
   mostListened,
   readCoverCrops,
   resolveCoverPath,
@@ -42,6 +43,10 @@ const PLAYLIST_TRACKS_DATASET = 'music.playlist_tracks'
 const ARTISTS_DATASET = 'music.artists'
 const ARTIST_ALIASES_DATASET = 'music.artist_aliases'
 const PLAY_EVENTS_DATASET = 'music.play_events'
+const ARTIST_WRITE_BATCH = 1000
+
+type LibraryPart = 'tracks' | 'playlists' | 'artists' | 'history'
+const ALL_PARTS: readonly LibraryPart[] = ['tracks', 'playlists', 'artists', 'history']
 
 function groupRows(rows: DatasetRecord[], field: string, ordered = false): Map<unknown, DatasetRecord[]> {
   const index = new Map<unknown, DatasetRecord[]>()
@@ -54,13 +59,15 @@ function groupRows(rows: DatasetRecord[], field: string, ordered = false): Map<u
   return index
 }
 
+type ReadRevisions = Map<string, number>
+
 interface DatasetStore {
-  read(): Promise<DataRecord[]>
+  read(observed?: ReadRevisions): Promise<DataRecord[]>
   append(record: DataRecord): Promise<boolean>
   update(idValue: string, record: DataRecord): Promise<boolean>
   delete(idValue: string): Promise<boolean>
   replace(records: DataRecord[]): Promise<boolean>
-  subscribe(listener: () => void): () => void
+  subscribe(listener: (event: DatasetChangeEvent) => void): () => void
 }
 
 const PLAYER_SETTINGS_KEY = 'player'
@@ -296,6 +303,7 @@ export class MusicStore {
   private podcastHistoryIndex = 0
   private split: { tracks: Track[]; podcastPath: string; music: Track[]; episodes: Track[] } | null = null
   private showCache: { episodes: Track[]; entries: unknown; shows: PodcastShow[] } | null = null
+  private derived = new Map<string, { inputs: readonly unknown[]; value: unknown }>()
   private episodeProgress: Record<string, EpisodeProgress>
   private progressTimer: number | null = null
   private progressWrite: Promise<boolean> = Promise.resolve(true)
@@ -354,7 +362,12 @@ export class MusicStore {
   private offBeforeUnload: () => void
   private offDatasets: () => void
   private reloadWork: Promise<void> | null = null
-  private reloadDirty = false
+  private reloadParts = new Set<LibraryPart>()
+  private loadedRevisions: ReadRevisions = new Map()
+  private persistedHistory: HistoryEntry[] = []
+  private lastPlayId = ''
+  private pendingPlays = new Set<string>()
+  private pendingPlaysRevision = -1
 
   constructor(api: ValleyPluginApi, private retired?: Promise<void>) {
     this.api = api
@@ -428,14 +441,26 @@ export class MusicStore {
       this.emit()
       if (!this.loading && !this.synced) this.syncWhenIndexed()
     })
-    const offDatasets = [this.trackStore(), this.playlistStore(), this.artistStore(), this.playHistoryStore()].map(store => store.subscribe(() => this.reloadOnDatasetChange()))
+    const stores: [LibraryPart, DatasetStore][] = [['tracks', this.trackStore()], ['playlists', this.playlistStore()], ['artists', this.artistStore()], ['history', this.playHistoryStore()]]
+    const offDatasets = stores.map(([part, store]) => store.subscribe(event => this.reloadOnDatasetChange(part, event)))
     this.offDatasets = () => offDatasets.forEach(off => off())
     void this.load().then(() => this.syncWhenIndexed()).catch(() => {})
   }
 
   /** Backend writes (rescan, playlist.update, track.delete...) land in the datasets; follow them. */
-  private reloadOnDatasetChange(): void {
-    if (!this.disposed) void this.load().catch(() => {})
+  private reloadOnDatasetChange(part: LibraryPart, event: DatasetChangeEvent): void {
+    // A load that already read this dataset at or after the change has its rows.
+    if (this.disposed || (this.loadedRevisions.get(event.dataset) ?? -1) >= event.revision) return
+    // A recorded play adds rows whose ids sort after every saved one: read just those rows.
+    const plays = part === 'history' && event.dataset === PLAY_EVENTS_DATASET && (event.reason === 'insert' || event.reason === 'upsert') && event.keys?.length
+      ? event.keys.map(key => key.id) : []
+    if (plays.length && plays.every(id => typeof id === 'string' && id > this.lastPlayId) && this.libraryLoaded && !this.libraryError) {
+      for (const id of plays) this.pendingPlays.add(id as string)
+      this.pendingPlaysRevision = Math.max(this.pendingPlaysRevision, event.revision)
+      void this.load([]).catch(() => {})
+      return
+    }
+    void this.load([part]).catch(() => {})
   }
 
   // ---- Subscription -------------------------------------------------------
@@ -485,19 +510,27 @@ export class MusicStore {
     this.viewStateListeners.forEach((listener) => listener())
   }
 
+  /** A derived value keeps its identity while its inputs keep theirs, so an emit that changed nothing re-renders nothing. */
+  private derive<T>(key: string, inputs: readonly unknown[], compute: () => T): T {
+    const cached = this.derived.get(key)
+    if (cached && cached.inputs.length === inputs.length && cached.inputs.every((input, index) => Object.is(input, inputs[index]))) return cached.value as T
+    const value = compute()
+    this.derived.set(key, { inputs, value })
+    return value
+  }
+
   private rebuildSnapshot(): void {
-    const playlistTracks: Record<string, Track[]> = {}
-    const playlistCovers: Record<string, string | null> = {}
     const entries = this.getIndexEntries()
-    for (const pl of this.playlists) {
-      playlistTracks[pl.id] = resolvePlaylistTracks(pl.songIds, this.trackById)
-      playlistCovers[pl.id] = resolveCoverPath(entries, pl.cover)
-    }
+    const playlistTracks = this.derive('playlistTracks', [this.playlists, this.trackById], () =>
+      Object.fromEntries(this.playlists.map(pl => [pl.id, resolvePlaylistTracks(pl.songIds, this.trackById)])) as Record<string, Track[]>)
+    const playlistCovers = this.derive('playlistCovers', [this.playlists, entries], () =>
+      Object.fromEntries(this.playlists.map(pl => [pl.id, resolveCoverPath(entries, pl.cover)])) as Record<string, string | null>)
     const { music, episodes } = this.splitLibrary()
-    const musicById = new Map(music.map(track => [track.id, track]))
+    const musicById = this.derive('musicById', [music], () => new Map(music.map(track => [track.id, track])))
     if (this.showCache?.episodes !== episodes || this.showCache.entries !== entries) {
       this.showCache = { episodes, entries, shows: podcastShows(episodes, this.podcastPath(), entries) }
     }
+    const showCache = this.showCache
     this.snapshot = {
       loading: this.loading,
       libraryError: this.libraryError,
@@ -505,17 +538,17 @@ export class MusicStore {
       podcastPath: this.podcastPath(),
       tracks: music,
       episodes,
-      shows: this.showCache.shows.map(show => {
+      shows: this.derive('shows', [showCache.shows, this.showCovers, entries], () => showCache.shows.map(show => {
         const chosen = this.showCovers[show.id]
         return chosen === undefined ? show : { ...show, coverPath: chosen ? resolveCoverPath(entries, chosen) ?? show.coverPath : null }
-      }),
+      })),
       playlists: this.playlists,
       artists: this.artists,
       playlistTracks,
-      favorites: new Set(this.tracks.filter((t) => t.favorite).map((t) => t.id)),
-      history: dedupeHistory(this.historyEntries, this.trackById),
-      recentlyPlayed: resolvePlaylistTracks(this.recentlyPlayedIds ?? [], musicById),
-      topPlayed: mostListened(this.historyEntries, musicById),
+      favorites: this.derive('favorites', [this.tracks], () => new Set(this.tracks.filter((t) => t.favorite).map((t) => t.id))),
+      history: this.derive('history', [this.historyEntries, this.trackById], () => dedupeHistory(this.historyEntries, this.trackById)),
+      recentlyPlayed: this.derive('recentlyPlayed', [this.recentlyPlayedIds, musicById], () => resolvePlaylistTracks(this.recentlyPlayedIds ?? [], musicById)),
+      topPlayed: this.derive('topPlayed', [this.historyEntries, musicById], () => mostListened(this.historyEntries, musicById)),
       missing: this.missing,
       playlistCovers,
       ...this.playbackSnapshot(),
@@ -568,7 +601,7 @@ export class MusicStore {
       canGoForward: this.pageHistoryIndex < this.pageHistory.length - 1,
       pageSearch: this.pageSearch,
       leftPanelSearch: this.leftPanelSearch,
-      leftPanelSections: { ...this.leftPanelSections },
+      leftPanelSections: this.leftPanelSections,
       rightQueueOpen: this.rightQueueOpen,
       rightHistoryOpen: this.rightHistoryOpen,
       rightPanelScrollTop: this.rightPanelScrollTop,
@@ -596,22 +629,25 @@ export class MusicStore {
 
   private library(): MusicLibrary { return new MusicLibrary(this.api, file => this.metadata.read(file, true)) }
 
-  private async datasetRows(datasetId: string, where?: DatasetWhere): Promise<DatasetRecord[]> {
+  private async datasetRows(datasetId: string, where?: DatasetWhere, observed?: ReadRevisions): Promise<DatasetRecord[]> {
     const dataset = this.api.data.dataset(datasetId)
     const rows: DatasetRecord[] = []
     let cursor: string | undefined
+    let revision: number | undefined
     do {
       const page = await dataset.query({ limit: 1000, cursor, ...(where ? { where } : {}) })
       rows.push(...page.rows)
+      revision ??= page.revision
       cursor = page.cursor
     } while (cursor)
+    if (observed && typeof revision === 'number') observed.set(datasetId, Math.max(observed.get(datasetId) ?? -1, revision))
     return rows
   }
 
   private datasetStore(datasetId: string, primaryKey = 'id'): DatasetStore {
     const dataset = this.api.data.dataset(datasetId)
     return {
-      read: async () => this.datasetRows(datasetId) as Promise<DataRecord[]>,
+      read: async (observed) => this.datasetRows(datasetId, undefined, observed) as Promise<DataRecord[]>,
       append: async (record) => {
         try { await dataset.insert(record as DatasetRecord); return true } catch { return false }
       },
@@ -649,8 +685,8 @@ export class MusicStore {
   private artistStore(): DatasetStore {
     const artists = this.api.data.dataset(ARTISTS_DATASET)
     const aliases = this.api.data.dataset(ARTIST_ALIASES_DATASET)
-    const read = async (): Promise<DataRecord[]> => {
-      const [artistRows, aliasRows] = await Promise.all([this.datasetRows(ARTISTS_DATASET), this.datasetRows(ARTIST_ALIASES_DATASET)])
+    const read = async (observed?: ReadRevisions): Promise<DataRecord[]> => {
+      const [artistRows, aliasRows] = await Promise.all([this.datasetRows(ARTISTS_DATASET, undefined, observed), this.datasetRows(ARTIST_ALIASES_DATASET, undefined, observed)])
       const aliasesByArtist = groupRows(aliasRows, 'artistId')
       return artistRows.map((artist) => ({
         ...artist,
@@ -706,8 +742,8 @@ export class MusicStore {
   private playlistStore(): DatasetStore {
     const playlists = this.api.data.dataset(PLAYLISTS_DATASET)
     const members = this.api.data.dataset(PLAYLIST_TRACKS_DATASET)
-    const read = async (): Promise<DataRecord[]> => {
-      const [rows, links] = await Promise.all([this.datasetRows(PLAYLISTS_DATASET), this.datasetRows(PLAYLIST_TRACKS_DATASET)])
+    const read = async (observed?: ReadRevisions): Promise<DataRecord[]> => {
+      const [rows, links] = await Promise.all([this.datasetRows(PLAYLISTS_DATASET, undefined, observed), this.datasetRows(PLAYLIST_TRACKS_DATASET, undefined, observed)])
       const tracksByPlaylist = groupRows(links, 'playlistId', true)
       return rows.map((playlist) => ({
         id: String(playlist.id),
@@ -760,11 +796,27 @@ export class MusicStore {
     return this.datasetStore(TRACKS_DATASET)
   }
 
+  /** The saved history plus the newly recorded plays, or the whole history reread when a row is not where a new play would be. */
+  private async readNewPlays(ids: string[], revision: number): Promise<HistoryEntry[]> {
+    const dataset = this.api.data.dataset(PLAY_EVENTS_DATASET)
+    const rows = await Promise.all(ids.map(id => dataset.read({ id })))
+    if (ids[0] <= this.lastPlayId || rows.some(row => !row.value)) {
+      return this.playHistoryStore().read(this.loadedRevisions) as Promise<unknown> as Promise<HistoryEntry[]>
+    }
+    this.lastPlayId = ids[ids.length - 1]
+    this.loadedRevisions.set(PLAY_EVENTS_DATASET, Math.max(this.loadedRevisions.get(PLAY_EVENTS_DATASET) ?? -1, revision))
+    return [...this.persistedHistory, ...rows.map(row => { const { id: _id, ...record } = row.value as DatasetRecord; return record as unknown as HistoryEntry })]
+  }
+
   private playHistoryStore(): DatasetStore {
     const store = this.datasetStore(PLAY_EVENTS_DATASET)
     return {
       ...store,
-      read: async () => (await store.read()).map(({ id: _id, ...record }) => record),
+      read: async (observed) => {
+        const rows = await store.read(observed)
+        if (observed) this.lastPlayId = rows.reduce((last, row) => typeof row.id === 'string' && row.id > last ? row.id : last, '')
+        return rows.map(({ id: _id, ...record }) => record)
+      },
       append: async (record) => store.append({ ...record, id: `play:${Date.now()}:${Math.random().toString(36).slice(2)}` })
     }
   }
@@ -915,33 +967,36 @@ export class MusicStore {
 
   // ---- Library loading ------------------------------------------------------
 
-  /** Loads run one at a time; a request that arrives mid-load reruns it once afterwards. */
-  load(): Promise<void> {
+  /** Loads run one at a time and reread only the requested datasets; a request that arrives mid-load reruns afterwards with its datasets. */
+  load(parts: readonly LibraryPart[] = ALL_PARTS): Promise<void> {
     if (this.disposed) return Promise.resolve()
-    this.reloadDirty = true
+    for (const part of parts) this.reloadParts.add(part)
     this.reloadWork ??= (async () => {
       try {
-        while (this.reloadDirty && !this.disposed) {
-          this.reloadDirty = false
-          await this.loadOnce()
+        while ((this.reloadParts.size || this.pendingPlays.size) && !this.disposed) {
+          const requested = new Set(this.reloadParts)
+          this.reloadParts.clear()
+          await this.loadOnce(requested)
         }
       } finally { this.reloadWork = null }
     })()
     return this.reloadWork
   }
 
-  private async loadOnce(): Promise<void> {
+  private async loadOnce(requested: ReadonlySet<LibraryPart>): Promise<void> {
     // Only the first load shows the loading state: a reload after a dataset
     // write (a like, a play recorded in history) keeps every view on the data
     // it has, so code blocks and pages never blank and rebuild.
     const first = !this.libraryLoaded
-    if (first || this.libraryError) {
+    const failed = this.libraryError !== null
+    if (first || failed) {
       this.loading = first
       this.libraryError = null
       this.emit()
     }
     try {
-      await this.loadLibrary()
+      // Until one load has succeeded, every dataset is read: a partial reload has nothing to keep.
+      await this.loadLibrary(first || failed ? new Set(ALL_PARTS) : requested)
       this.libraryLoaded = true
     } catch (error) {
       this.libraryError = error instanceof Error ? error.message : String(error)
@@ -952,34 +1007,43 @@ export class MusicStore {
     }
   }
 
-  private async loadLibrary(): Promise<void> {
+  private async loadLibrary(parts: ReadonlySet<LibraryPart>): Promise<void> {
+    const read = <T>(part: LibraryPart, store: () => DatasetStore): Promise<T[] | null> =>
+      parts.has(part) ? store().read(this.loadedRevisions) as Promise<unknown> as Promise<T[]> : Promise.resolve(null)
+    const plays = [...this.pendingPlays].sort(), playsRevision = this.pendingPlaysRevision
+    this.pendingPlays.clear()
     const [songs, lists, history, artists] = await Promise.all([
-      this.trackStore().read() as Promise<unknown> as Promise<Track[]>,
-      this.playlistStore().read() as Promise<unknown> as Promise<Playlist[]>,
-      this.playHistoryStore().read() as Promise<unknown> as Promise<HistoryEntry[]>,
-      this.artistStore().read() as Promise<unknown> as Promise<Artist[]>,
+      read<Track>('tracks', () => this.trackStore()),
+      read<Playlist>('playlists', () => this.playlistStore()),
+      parts.has('history') || !plays.length ? read<HistoryEntry>('history', () => this.playHistoryStore()) : this.readNewPlays(plays, playsRevision),
+      read<Artist>('artists', () => this.artistStore()),
       this.playbackReady
     ])
     if (this.disposed) return
-    this.tracks = songs.filter((t) => t && typeof t.id === 'string' && t.id)
-    this.trackById = new Map(this.tracks.map((t) => [t.id, t]))
-    this.queue = this.queue.map(track => this.trackById.get(track.id) ?? track)
-    if (this.currentTrack) this.currentTrack = this.trackById.get(this.currentTrack.id) ?? this.currentTrack
-    this.metadata.retain(new Set(this.tracks.map((track) => track.file)))
-    this.playlists = lists
-      .filter((pl) => pl && typeof pl.id === 'string' && pl.id)
-      .map((pl) => ({ ...pl, songIds: Array.isArray(pl.songIds) ? pl.songIds : [] }))
-    this.artists = artists.filter((a) => a && typeof a.id === 'string' && a.id && typeof a.name === 'string')
+    if (songs) {
+      const previous = this.tracks
+      this.tracks = keepUnchanged(songs.filter((t) => t && typeof t.id === 'string' && t.id), this.trackById, previous)
+      if (this.tracks !== previous) this.trackById = new Map(this.tracks.map((t) => [t.id, t]))
+      this.queue = this.queue.map(track => this.trackById.get(track.id) ?? track)
+      if (this.currentTrack) this.currentTrack = this.trackById.get(this.currentTrack.id) ?? this.currentTrack
+      this.metadata.retain(new Set(this.tracks.map((track) => track.file)))
+    }
+    if (lists) {
+      this.playlists = lists
+        .filter((pl) => pl && typeof pl.id === 'string' && pl.id)
+        .map((pl) => ({ ...pl, songIds: Array.isArray(pl.songIds) ? pl.songIds : [] }))
+    }
+    if (artists) this.artists = artists.filter((a) => a && typeof a.id === 'string' && a.id && typeof a.name === 'string')
     if (this.focusedPlaylistId && !this.playlists.some((pl) => pl.id === this.focusedPlaylistId)) {
       this.focusedPlaylistId = null
     }
     // A reload after a mutation may have removed the page's target — keep it valid.
     this.pageView = this.validatePageView(this.pageView)
-    this.historyEntries = history.filter((h) => h && typeof h.songId === 'string')
+    if (history) this.historyEntries = this.persistedHistory = history.filter((h) => h && typeof h.songId === 'string')
     this.recentlyPlayedIds ??= dedupeHistory(this.historyEntries, this.trackById).map(track => track.id)
 
     // Register an entity for every artist name now in the library (idempotent).
-    await this.syncArtists()
+    if (songs || artists) await this.syncArtists()
     if (this.disposed) return
 
     // First load: reopen the page where the user left off (no tab is forced).
@@ -1043,8 +1107,10 @@ export class MusicStore {
     const { next, added } = upsertArtists(this.artists, this.splitLibrary().music)
     if (added.length === 0) return
     this.artists = next
-    for (const artist of added) {
-      await this.artistStore().append(artist as unknown as DataRecord)
+    // New entities have fresh ids and no aliases, so one upsert per batch writes what one append per artist did.
+    for (let start = 0; start < added.length; start += ARTIST_WRITE_BATCH) {
+      const values = added.slice(start, start + ARTIST_WRITE_BATCH).map(artist => ({ id: artist.id, name: artist.name, image: null, bio: null }))
+      await this.api.data.transaction([{ dataset: ARTISTS_DATASET, operation: 'upsert', values }]).catch(() => {})
     }
     this.emit()
   }
@@ -1093,7 +1159,7 @@ export class MusicStore {
     const result = await library.rescan(observed.revision, undefined, this.getIndexEntries(), () => this.metadata.assertCurrent(generation))
     this.metadata.assertCurrent(generation)
     this.missing = new Set(result.missing)
-    if (result.added || result.updated) await this.load()
+    if (result.added || result.updated) await this.load(['tracks', 'artists'])
     else this.emit()
   }
 
@@ -1815,7 +1881,7 @@ export class MusicStore {
     const next = { ...current, title: values.title.trim(), artist: values.artist.trim(), album: values.album?.trim() ?? '',
       artists: values.artist.trim() === current.artist ? current.artists ?? [] : [], details: { ...values.details, edited: true } }
     await library.updateTrack(songId, { title: next.title, artist: next.artist, album: next.album, details: next.details }, observed.revision)
-    await this.load()
+    await this.load(['tracks'])
   }
 
   async toggleFavorite(songId: string): Promise<void> {
@@ -1824,7 +1890,7 @@ export class MusicStore {
     const library = this.library(), observed = await library.readTrack(songId)
     if (!observed.value || Boolean(observed.value.favorite) !== Boolean(track.favorite)) conflict(observed.revision)
     await library.updateTrack(songId, { favorite: !track.favorite }, observed.revision)
-    await this.load()
+    await this.load(['tracks'])
   }
 
   async deleteSong(songId: string): Promise<void> {
@@ -1833,7 +1899,7 @@ export class MusicStore {
     const cached = this.trackById.get(songId)
     if (cached && JSON.stringify(cached) !== JSON.stringify(observed.value)) conflict(observed.revision)
     await library.deleteTrack(songId, observed.revision)
-    await this.load()
+    await this.load(['tracks'])
   }
 
   private async writePlaylist(pl: Playlist): Promise<void> {
@@ -1841,7 +1907,7 @@ export class MusicStore {
     const cached = this.playlists.find(value => value.id === pl.id) ?? null
     if (JSON.stringify(observed.value) !== JSON.stringify(cached)) conflict(observed.revision)
     await library.writePlaylist(pl, observed)
-    await this.load()
+    await this.load(['playlists'])
   }
 
   async createPlaylist(name: string, songIds: string[] = []): Promise<string | null> {
@@ -1915,7 +1981,7 @@ export class MusicStore {
     const cached = this.playlists.find(value => value.id === id) ?? null
     if (JSON.stringify(observed.value) !== JSON.stringify(cached)) conflict(observed.revision)
     await library.deletePlaylist(id, observed)
-    await this.load()
+    await this.load(['playlists'])
     return true
   }
 
@@ -1923,7 +1989,7 @@ export class MusicStore {
     const library = this.library(), observed = await library.readPlaylist(pl.id)
     if (observed.value) conflict(observed.revision)
     await library.writePlaylist(pl, observed)
-    await this.load()
+    await this.load(['playlists'])
     return true
   }
 
