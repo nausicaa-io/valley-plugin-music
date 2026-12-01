@@ -357,4 +357,45 @@ describe('persistent Music queue', () => {
     expect(f.backend.snapshot()).toMatchObject({ current: { title: 'Fern canopy' }, position: 45, playing: true })
     await f.backend.dispose()
   })
+
+  it('restores a queue without its missing tracks, starts a short list by key and refuses a missing track', async () => {
+    const f = fixture([{ position: 0, songId: 'moss' }, { position: 1, songId: 'gone' }])
+    const initial = f.getSnapshot()!
+    vi.mocked(f.player.getSnapshot).mockResolvedValue({ ...initial, descriptor: { ...initial.descriptor, path: 'Music/fern.mp4' }, state: { ...initial.state, status: 'paused' } })
+    const dataset = f.api.data.dataset.bind(f.api.data)
+    const queries: string[] = []
+    vi.spyOn(f.api.data, 'dataset').mockImplementation(id => {
+      const handle = dataset(id)
+      return { ...handle, query: (query: Parameters<typeof handle.query>[0]) => { queries.push(`${id}${query?.where ? ' where' : ''}`); return handle.query(query) } }
+    })
+    await f.backend.read()
+    expect(f.backend.snapshot().current?.id).toBe('fern')
+    expect(f.backend.snapshot().queue.map(track => track.id)).toEqual(['fern', 'moss'])
+    await f.backend.dispatch({ type: 'start', ids: ['canopy', 'moss'], index: 0 })
+    expect(f.backend.snapshot()).toMatchObject({ current: { id: 'canopy' } })
+    await expect(f.backend.dispatch({ type: 'start', ids: ['canopy', 'gone'], index: 0 })).rejects.toThrow('no longer exists')
+    expect(queries.filter(id => id === 'music.tracks')).toEqual([])
+    await f.backend.dispose()
+  })
+
+  it('rereads only the queued tracks a change names and keeps a deleted queued track', async () => {
+    const f = fixture()
+    await f.backend.dispatch({ type: 'start', ids: ['fern', 'moss'], index: 0 })
+    const dataset = f.api.data.dataset.bind(f.api.data)
+    const queries: string[] = [], gets: unknown[] = []
+    vi.spyOn(f.api.data, 'dataset').mockImplementation(id => {
+      const handle = dataset(id)
+      return { ...handle, query: (query: Parameters<typeof handle.query>[0]) => { queries.push(id); return handle.query(query) }, get: (key: Parameters<typeof handle.get>[0]) => { gets.push(key.id); return handle.get(key) } }
+    })
+    await dataset('music.tracks').update({ id: 'moss' }, { title: 'Moss bank' })
+    await vi.waitFor(() => expect(f.backend.snapshot().queue).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'moss', title: 'Moss bank' })])))
+    await dataset('music.tracks').update({ id: 'canopy' }, { title: 'Canopy top' })
+    await dataset('music.tracks').delete({ id: 'moss' })
+    await f.backend.dispatch({ type: 'flush' })
+    expect(queries.filter(id => id === 'music.tracks')).toEqual([])
+    expect(gets).not.toContain('canopy')
+    expect(gets.filter(id => id === 'moss')).toHaveLength(2)
+    expect(f.backend.snapshot().queue).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'moss', title: 'Moss bank' })]))
+    await f.backend.dispose()
+  })
 })

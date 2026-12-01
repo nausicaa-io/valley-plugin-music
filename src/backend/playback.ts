@@ -10,6 +10,9 @@ type PlaybackOwner = Pick<PluginBackendApi, 'data' | 'settings' | 'playback'>
 type Player = Awaited<ReturnType<PluginBackendApi['playback']['createLocalPlayer']>>
 type PlayerSnapshot = Awaited<ReturnType<Player['getSnapshot']>>
 
+// Up to this many tracks are read by key; more are read from the whole dataset.
+const TRACK_KEY_READS = 200
+
 export class MusicPlayback {
   private queue: Track[] = []
   private index = -1
@@ -32,6 +35,8 @@ export class MusicPlayback {
   private ready: Promise<void>
   private disposed = false
   private libraryDirty = false
+  /** Track ids a dataset change named, or null when one named none and every queued track is reread. */
+  private changedTracks: Set<string> | null = new Set()
   private refreshingLibrary = false
 
   constructor(private api: PluginBackendApi, private random = Math.random) {
@@ -51,9 +56,8 @@ export class MusicPlayback {
   }
 
   private async tracks(ids?: string[], owner: PlaybackOwner = this.api): Promise<Track[]> {
-    const tracks = (await this.rows('music.tracks', owner)) as unknown as Track[]
-    if (!ids) return tracks
-    const byId = new Map(tracks.map(track => [track.id, track]))
+    if (!ids) return (await this.rows('music.tracks', owner)) as unknown as Track[]
+    const byId = await this.tracksById(ids, owner)
     return ids.map(id => {
       const track = byId.get(id)
       if (!track) throw refusal('NOT_FOUND', 'A queued track no longer exists')
@@ -61,21 +65,30 @@ export class MusicPlayback {
     })
   }
 
+  /** The named tracks: read by key for a short list, else from the whole dataset. */
+  private async tracksById(ids: string[], owner: PlaybackOwner = this.api): Promise<Map<string, Track>> {
+    const unique = [...new Set(ids)]
+    if (unique.length > TRACK_KEY_READS) return new Map((await this.tracks(undefined, owner)).map(track => [track.id, track]))
+    const dataset = owner.data.dataset('music.tracks')
+    const rows = await Promise.all(unique.map(id => dataset.get({ id })))
+    return new Map(rows.filter((row): row is DatasetRecord => Boolean(row)).map(row => [String(row.id), row as unknown as Track]))
+  }
+
   private async initialize(): Promise<void> {
     const prefs = this.api.settings.get().player as Record<string, unknown> | undefined
     this.shuffle = prefs?.shuffle === true
     this.repeat = prefs?.repeat === 'all' || prefs?.repeat === 'one' ? prefs.repeat : 'off'
-    const [tracks, saved] = await Promise.all([this.tracks(), this.rows('music.queue')])
-    const byId = new Map(tracks.map(track => [track.id, track]))
-    this.queue = saved.sort((a, b) => Number(a.position) - Number(b.position))
-      .map(entry => byId.get(String(entry.songId))).filter((track): track is Track => Boolean(track))
+    const saved = (await this.rows('music.queue')).sort((a, b) => Number(a.position) - Number(b.position))
+    const byId = await this.tracksById(saved.map(entry => String(entry.songId)))
+    this.queue = saved.map(entry => byId.get(String(entry.songId))).filter((track): track is Track => Boolean(track))
     const player = await this.api.playback.createLocalPlayer({ id: 'music', canSkip: true })
     if (this.disposed) { await player.dispose(); return }
     this.player = player
     this.off.push(player.onChange(snapshot => this.observe(snapshot)))
     this.off.push(player.onAction(action => this.dispatch({ type: action === 'next' ? 'next' : 'previous' }).then(() => {})))
     const snapshot = await player.getSnapshot()
-    const current = snapshot?.descriptor.path ? tracks.find(track => track.file === snapshot.descriptor.path) : undefined
+    const current = snapshot?.descriptor.path ? (await this.api.data.dataset('music.tracks').query({ where: { file: snapshot.descriptor.path }, limit: 1 })).rows[0] as unknown as Track | undefined : undefined
+    if (this.disposed) return
     if (current) {
       this.queue = [current, ...this.queue]
       this.index = 0
@@ -83,17 +96,19 @@ export class MusicPlayback {
       this.playlistId = data && typeof data === 'object' && !Array.isArray(data) && typeof data.playlistId === 'string' ? data.playlistId : null
     }
     this.observe(snapshot)
-    this.off.push(this.api.data.dataset('music.tracks').subscribe(() => this.refreshLibrary()))
+    this.off.push(this.api.data.dataset('music.tracks').subscribe(event => this.refreshLibrary(event.keys?.length ? event.keys.map(key => key.id) : null)))
   }
 
-  private refreshLibrary(): void {
+  private refreshLibrary(ids: unknown[] | null = null): void {
+    if (!ids || !ids.every(id => typeof id === 'string')) this.changedTracks = null
+    else for (const id of ids) this.changedTracks?.add(id as string)
     this.libraryDirty = true
     if (this.refreshingLibrary || this.disposed) return
     this.refreshingLibrary = true
     void this.enqueue(async () => {
       while (this.libraryDirty) {
         this.libraryDirty = false
-        const tracks = new Map((await this.tracks()).map(track => [track.id, track]))
+        const tracks = await this.queuedTracks()
         this.queue = this.queue.map(track => tracks.get(track.id) ?? track)
         const track = this.queue[this.index]
         if (track && this.media?.descriptor.path && this.player) {
@@ -108,6 +123,14 @@ export class MusicPlayback {
         this.publish()
       }
     }).catch(error => { this.error = this.message(error); this.publish() }).finally(() => { this.refreshingLibrary = false; if (this.libraryDirty) this.refreshLibrary() })
+  }
+
+  /** The queued tracks the last changes touched: read by key when the changes named them, else from the whole dataset. */
+  private async queuedTracks(): Promise<Map<string, Track>> {
+    const changed = this.changedTracks
+    this.changedTracks = new Set()
+    if (!changed) return new Map((await this.tracks()).map(track => [track.id, track]))
+    return this.tracksById(this.queue.map(track => track.id).filter(id => changed.has(id)))
   }
 
   private message(error: unknown): string {

@@ -44,6 +44,8 @@ const ARTISTS_DATASET = 'music.artists'
 const ARTIST_ALIASES_DATASET = 'music.artist_aliases'
 const PLAY_EVENTS_DATASET = 'music.play_events'
 const ARTIST_WRITE_BATCH = 1000
+// Up to this many changed tracks are read by key; more reread the whole dataset.
+const TRACK_KEY_READS = 200
 
 type LibraryPart = 'tracks' | 'playlists' | 'artists' | 'history'
 const ALL_PARTS: readonly LibraryPart[] = ['tracks', 'playlists', 'artists', 'history']
@@ -368,6 +370,8 @@ export class MusicStore {
   private lastPlayId = ''
   private pendingPlays = new Set<string>()
   private pendingPlaysRevision = -1
+  private pendingTracks = new Set<string>()
+  private pendingTracksRevision = -1
 
   constructor(api: ValleyPluginApi, private retired?: Promise<void>) {
     this.api = api
@@ -458,6 +462,12 @@ export class MusicStore {
       for (const id of plays) this.pendingPlays.add(id as string)
       this.pendingPlaysRevision = Math.max(this.pendingPlaysRevision, event.revision)
       void this.load([]).catch(() => {})
+      return
+    }
+    // Changed tracks named by key are read alone; their order in the list stays the dataset's.
+    const tracks = part === 'tracks' && event.dataset === TRACKS_DATASET && event.reason !== 'migration' && event.keys?.length ? event.keys.map(key => key.id) : []
+    if (tracks.length && tracks.every(id => typeof id === 'string') && this.libraryLoaded && !this.libraryError) {
+      void this.reloadTracks(tracks as string[], event.revision).catch(() => {})
       return
     }
     void this.load([part]).catch(() => {})
@@ -808,6 +818,29 @@ export class MusicStore {
     return [...this.persistedHistory, ...rows.map(row => { const { id: _id, ...record } = row.value as DatasetRecord; return record as unknown as HistoryEntry })]
   }
 
+  /** A write's own revision is not marked read: an earlier change whose event has not arrived yet must still be read. */
+  private reloadTracks(ids: readonly string[], revision = -1): Promise<void> {
+    for (const id of ids) this.pendingTracks.add(id)
+    this.pendingTracksRevision = Math.max(this.pendingTracksRevision, revision)
+    return this.load([])
+  }
+
+  /** The cached tracks with the changed ones reread by key, or the whole dataset when a track is new (its place is the dataset's order). */
+  private async readChangedTracks(ids: string[], revision: number): Promise<Track[]> {
+    const dataset = this.api.data.dataset(TRACKS_DATASET)
+    const rows = ids.length > TRACK_KEY_READS ? [] : await Promise.all(ids.map(id => dataset.read({ id })))
+    if (ids.length > TRACK_KEY_READS || rows.some((row, index) => row.value && !this.trackById.has(ids[index]))) {
+      return this.trackStore().read(this.loadedRevisions) as Promise<unknown> as Promise<Track[]>
+    }
+    this.loadedRevisions.set(TRACKS_DATASET, Math.max(this.loadedRevisions.get(TRACKS_DATASET) ?? -1, revision))
+    const changed = new Map(ids.map((id, index) => [id, rows[index].value as unknown as Track | null]))
+    return this.tracks.flatMap(track => {
+      if (!changed.has(track.id)) return [track]
+      const row = changed.get(track.id)
+      return row ? [row] : []
+    })
+  }
+
   private playHistoryStore(): DatasetStore {
     const store = this.datasetStore(PLAY_EVENTS_DATASET)
     return {
@@ -973,7 +1006,7 @@ export class MusicStore {
     for (const part of parts) this.reloadParts.add(part)
     this.reloadWork ??= (async () => {
       try {
-        while ((this.reloadParts.size || this.pendingPlays.size) && !this.disposed) {
+        while ((this.reloadParts.size || this.pendingPlays.size || this.pendingTracks.size) && !this.disposed) {
           const requested = new Set(this.reloadParts)
           this.reloadParts.clear()
           await this.loadOnce(requested)
@@ -1012,8 +1045,11 @@ export class MusicStore {
       parts.has(part) ? store().read(this.loadedRevisions) as Promise<unknown> as Promise<T[]> : Promise.resolve(null)
     const plays = [...this.pendingPlays].sort(), playsRevision = this.pendingPlaysRevision
     this.pendingPlays.clear()
+    const changedTracks = [...this.pendingTracks], tracksRevision = this.pendingTracksRevision
+    this.pendingTracks.clear()
+    this.pendingTracksRevision = -1
     const [songs, lists, history, artists] = await Promise.all([
-      read<Track>('tracks', () => this.trackStore()),
+      parts.has('tracks') || !changedTracks.length ? read<Track>('tracks', () => this.trackStore()) : this.readChangedTracks(changedTracks, tracksRevision),
       read<Playlist>('playlists', () => this.playlistStore()),
       parts.has('history') || !plays.length ? read<HistoryEntry>('history', () => this.playHistoryStore()) : this.readNewPlays(plays, playsRevision),
       read<Artist>('artists', () => this.artistStore()),
@@ -1881,7 +1917,7 @@ export class MusicStore {
     const next = { ...current, title: values.title.trim(), artist: values.artist.trim(), album: values.album?.trim() ?? '',
       artists: values.artist.trim() === current.artist ? current.artists ?? [] : [], details: { ...values.details, edited: true } }
     await library.updateTrack(songId, { title: next.title, artist: next.artist, album: next.album, details: next.details }, observed.revision)
-    await this.load(['tracks'])
+    await this.reloadTracks([songId])
   }
 
   async toggleFavorite(songId: string): Promise<void> {
@@ -1890,7 +1926,7 @@ export class MusicStore {
     const library = this.library(), observed = await library.readTrack(songId)
     if (!observed.value || Boolean(observed.value.favorite) !== Boolean(track.favorite)) conflict(observed.revision)
     await library.updateTrack(songId, { favorite: !track.favorite }, observed.revision)
-    await this.load(['tracks'])
+    await this.reloadTracks([songId])
   }
 
   async deleteSong(songId: string): Promise<void> {
@@ -1899,7 +1935,7 @@ export class MusicStore {
     const cached = this.trackById.get(songId)
     if (cached && JSON.stringify(cached) !== JSON.stringify(observed.value)) conflict(observed.revision)
     await library.deleteTrack(songId, observed.revision)
-    await this.load(['tracks'])
+    await this.reloadTracks([songId])
   }
 
   private async writePlaylist(pl: Playlist): Promise<void> {

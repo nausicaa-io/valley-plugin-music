@@ -597,7 +597,7 @@ describe('MusicStore', () => {
     } finally { await store.dispose() }
   })
 
-  it('rereads only the dataset a like or a recorded play changed and keeps unchanged tracks', async () => {
+  it('reads only the liked track by key, only a new play, and keeps unchanged tracks', async () => {
     const tracks = [
       { id: 'a', title: 'Alpha', artist: 'Nova', file: 'Music/a.mp3' },
       { id: 'b', title: 'Beta', artist: 'Nova', file: 'Music/b.mp3', details: { genre: 'Jazz' } }
@@ -617,7 +617,7 @@ describe('MusicStore', () => {
       reads.length = 0
       await store.toggleFavorite('a')
       await vi.waitFor(() => expect(store.getSnapshot().favorites.has('a')).toBe(true))
-      expect(new Set(reads)).toEqual(new Set(['music.tracks']))
+      expect(reads).toEqual([])
       const liked = store.getSnapshot()
       expect(liked.tracks[1]).toBe(before.tracks[1])
       expect(liked.tracks[0]).not.toBe(before.tracks[0])
@@ -628,6 +628,39 @@ describe('MusicStore', () => {
       expect(reads).toContain('music.play_events')
       expect(reads.filter(id => !['music.play_events', 'music.tracks'].includes(id))).toEqual([])
       expect(store.getSnapshot().tracks).toBe(liked.tracks)
+    } finally { await store.dispose() }
+  })
+
+  it('applies changed tracks by key and rereads the dataset for a new track or too many keys', async () => {
+    const tracks = ['a', 'c', 'd'].map(id => ({ id, title: id.toUpperCase(), artist: 'Nova', file: `Music/${id}.mp3` })) as Track[]
+    const mock = createMockValleyApi({ tracks })
+    const dataset = mock.api.data.dataset.bind(mock.api.data)
+    const queries: string[] = []
+    vi.spyOn(mock.api.data, 'dataset').mockImplementation(id => {
+      const handle = dataset(id)
+      return { ...handle, query: (query: Parameters<typeof handle.query>[0]) => { queries.push(id); return handle.query(query) } }
+    })
+    const store = new MusicStore(mock.api)
+    try {
+      await vi.waitFor(() => expect(store.getSnapshot()).toMatchObject({ loading: false }))
+      await vi.waitFor(() => expect(store.getSnapshot().tracks.map(track => track.id)).toEqual(['a', 'c', 'd']))
+      queries.length = 0
+      await act(async () => { await dataset('music.tracks').update({ id: 'c' }, { title: 'Cee' }) })
+      await vi.waitFor(() => expect(store.getSnapshot().tracks.map(track => track.title)).toEqual(['A', 'Cee', 'D']))
+      await act(async () => { await dataset('music.tracks').delete({ id: 'a' }) })
+      await vi.waitFor(() => expect(store.getSnapshot().tracks.map(track => track.id)).toEqual(['c', 'd']))
+      expect(queries.filter(id => id === 'music.tracks')).toEqual([])
+      await act(async () => { await dataset('music.tracks').insert({ id: 'b', title: 'B', artist: 'Nova', file: 'Music/b.mp3' } as DatasetRecord) })
+      // A new track takes its place in the dataset's own order (the host's is the primary key).
+      await vi.waitFor(() => expect(store.getSnapshot().tracks.map(track => track.id)).toEqual(mock.datasets.get('music.tracks')!.map(row => row.id)))
+      expect(store.getSnapshot().tracks).toHaveLength(3)
+      expect(queries.filter(id => id === 'music.tracks').length).toBeGreaterThan(0)
+      queries.length = 0
+      const many = Array.from({ length: 201 }, (_, index) => ({ id: `z${String(index).padStart(3, '0')}`, title: `Z${index}`, artist: 'Nova', file: `Music/z${index}.mp3` }))
+      await act(async () => { await dataset('music.tracks').upsert([{ id: 'c', title: 'C', artist: 'Nova', file: 'Music/c.mp3' }, ...many] as DatasetRecord[]) })
+      await vi.waitFor(() => expect(store.getSnapshot().tracks).toHaveLength(204))
+      expect(store.getSnapshot().tracks.find(track => track.id === 'c')?.title).toBe('C')
+      expect(queries.filter(id => id === 'music.tracks').length).toBeGreaterThan(0)
     } finally { await store.dispose() }
   })
 
