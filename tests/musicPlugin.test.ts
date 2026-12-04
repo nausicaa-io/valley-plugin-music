@@ -406,6 +406,15 @@ describe('dedupeHistory', () => {
     ]
     expect(dedupeHistory(entries, byId(['a', 'b'])).map((t) => t.id)).toEqual(['a', 'b'])
   })
+
+  it('keeps only the most recently played songs up to the limit', () => {
+    const ids = Array.from({ length: 131 }, (_, i) => `s${i}`)
+    const entries: HistoryEntry[] = ids.map((songId, i) => ({ songId, playedAt: String(i) }))
+    const recent = dedupeHistory(entries, byId(ids), 100)
+    expect(recent).toHaveLength(100)
+    expect(recent[0].id).toBe('s130')
+    expect(recent[99].id).toBe('s31')
+  })
 })
 
 describe('mostListened', () => {
@@ -607,7 +616,7 @@ describe('MusicStore', () => {
     const reads: string[] = []
     vi.spyOn(mock.api.data, 'dataset').mockImplementation(id => {
       const handle = dataset(id)
-      return { ...handle, query: (query: Parameters<typeof handle.query>[0]) => { reads.push(id); return handle.query(query) } }
+      return { ...handle, query: (query: Parameters<typeof handle.query>[0]) => { if (!(query?.where?.id as { in?: unknown[] } | undefined)?.in) reads.push(id); return handle.query(query) } }
     })
     const store = new MusicStore(mock.api)
     try {
@@ -638,7 +647,7 @@ describe('MusicStore', () => {
     const queries: string[] = []
     vi.spyOn(mock.api.data, 'dataset').mockImplementation(id => {
       const handle = dataset(id)
-      return { ...handle, query: (query: Parameters<typeof handle.query>[0]) => { queries.push(id); return handle.query(query) } }
+      return { ...handle, query: (query: Parameters<typeof handle.query>[0]) => { if (!(query?.where?.id as { in?: unknown[] } | undefined)?.in) queries.push(id); return handle.query(query) } }
     })
     const store = new MusicStore(mock.api)
     try {
@@ -672,7 +681,7 @@ describe('MusicStore', () => {
     const queries: string[] = []
     vi.spyOn(mock.api.data, 'dataset').mockImplementation(id => {
       const handle = dataset(id)
-      return { ...handle, query: (query: Parameters<typeof handle.query>[0]) => { queries.push(id); return handle.query(query) } }
+      return { ...handle, query: (query: Parameters<typeof handle.query>[0]) => { if (!(query?.where?.id as { in?: unknown[] } | undefined)?.in) queries.push(id); return handle.query(query) } }
     })
     const store = new MusicStore(mock.api)
     try {

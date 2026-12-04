@@ -9,7 +9,9 @@ import type {
 import { assetUrlForRelPath } from '@valley/plugin-sdk/fileTypes'
 import { normalizeRelPath } from '@valley/plugin-sdk/paths'
 import {
+  HISTORY_LIMIT,
   dedupeHistory,
+  rowsById,
   keepUnchanged,
   mostListened,
   readCoverCrops,
@@ -556,7 +558,7 @@ export class MusicStore {
       artists: this.artists,
       playlistTracks,
       favorites: this.derive('favorites', [this.tracks], () => new Set(this.tracks.filter((t) => t.favorite).map((t) => t.id))),
-      history: this.derive('history', [this.historyEntries, this.trackById], () => dedupeHistory(this.historyEntries, this.trackById)),
+      history: this.derive('history', [this.historyEntries, this.trackById], () => dedupeHistory(this.historyEntries, this.trackById, HISTORY_LIMIT)),
       recentlyPlayed: this.derive('recentlyPlayed', [this.recentlyPlayedIds, musicById], () => resolvePlaylistTracks(this.recentlyPlayedIds ?? [], musicById)),
       topPlayed: this.derive('topPlayed', [this.historyEntries, musicById], () => mostListened(this.historyEntries, musicById)),
       missing: this.missing,
@@ -809,13 +811,13 @@ export class MusicStore {
   /** The saved history plus the newly recorded plays, or the whole history reread when a row is not where a new play would be. */
   private async readNewPlays(ids: string[], revision: number): Promise<HistoryEntry[]> {
     const dataset = this.api.data.dataset(PLAY_EVENTS_DATASET)
-    const rows = await Promise.all(ids.map(id => dataset.read({ id })))
-    if (ids[0] <= this.lastPlayId || rows.some(row => !row.value)) {
+    const byId = ids[0] <= this.lastPlayId ? new Map<string, DatasetRecord>() : await rowsById(dataset, ids)
+    if (ids[0] <= this.lastPlayId || ids.some(id => !byId.has(id))) {
       return this.playHistoryStore().read(this.loadedRevisions) as Promise<unknown> as Promise<HistoryEntry[]>
     }
     this.lastPlayId = ids[ids.length - 1]
     this.loadedRevisions.set(PLAY_EVENTS_DATASET, Math.max(this.loadedRevisions.get(PLAY_EVENTS_DATASET) ?? -1, revision))
-    return [...this.persistedHistory, ...rows.map(row => { const { id: _id, ...record } = row.value as DatasetRecord; return record as unknown as HistoryEntry })]
+    return [...this.persistedHistory, ...ids.map(id => { const { id: _id, ...record } = byId.get(id) as DatasetRecord; return record as unknown as HistoryEntry })]
   }
 
   /** A write's own revision is not marked read: an earlier change whose event has not arrived yet must still be read. */
@@ -828,12 +830,12 @@ export class MusicStore {
   /** The cached tracks with the changed ones reread by key, or the whole dataset when a track is new (its place is the dataset's order). */
   private async readChangedTracks(ids: string[], revision: number): Promise<Track[]> {
     const dataset = this.api.data.dataset(TRACKS_DATASET)
-    const rows = ids.length > TRACK_KEY_READS ? [] : await Promise.all(ids.map(id => dataset.read({ id })))
-    if (ids.length > TRACK_KEY_READS || rows.some((row, index) => row.value && !this.trackById.has(ids[index]))) {
+    const rows = ids.length > TRACK_KEY_READS ? new Map<string, DatasetRecord>() : await rowsById(dataset, ids)
+    if (ids.length > TRACK_KEY_READS || [...rows.keys()].some(id => !this.trackById.has(id))) {
       return this.trackStore().read(this.loadedRevisions) as Promise<unknown> as Promise<Track[]>
     }
     this.loadedRevisions.set(TRACKS_DATASET, Math.max(this.loadedRevisions.get(TRACKS_DATASET) ?? -1, revision))
-    const changed = new Map(ids.map((id, index) => [id, rows[index].value as unknown as Track | null]))
+    const changed = new Map(ids.map(id => [id, (rows.get(id) ?? null) as unknown as Track | null]))
     return this.tracks.flatMap(track => {
       if (!changed.has(track.id)) return [track]
       const row = changed.get(track.id)

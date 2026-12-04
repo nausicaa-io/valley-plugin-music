@@ -1,7 +1,7 @@
 import type { DatasetRecord, PluginBackendApi } from '@valley/plugin-sdk'
 import { sameMediaIdentity } from '@valley/plugin-sdk/media'
 import { trackCredits } from '../artists'
-import { isVideoFile } from '../data'
+import { isVideoFile, rowsById } from '../data'
 import { refusal } from '../library'
 import { nextIndex, type MusicPlaybackAction, type MusicPlaybackSnapshot } from '../playback'
 import type { RepeatMode, Track } from '../types'
@@ -69,9 +69,7 @@ export class MusicPlayback {
   private async tracksById(ids: string[], owner: PlaybackOwner = this.api): Promise<Map<string, Track>> {
     const unique = [...new Set(ids)]
     if (unique.length > TRACK_KEY_READS) return new Map((await this.tracks(undefined, owner)).map(track => [track.id, track]))
-    const dataset = owner.data.dataset('music.tracks')
-    const rows = await Promise.all(unique.map(id => dataset.get({ id })))
-    return new Map(rows.filter((row): row is DatasetRecord => Boolean(row)).map(row => [String(row.id), row as unknown as Track]))
+    return await rowsById(owner.data.dataset('music.tracks'), unique) as unknown as Map<string, Track>
   }
 
   private async initialize(): Promise<void> {

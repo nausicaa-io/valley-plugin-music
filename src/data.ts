@@ -1,4 +1,4 @@
-import type { PluginIndexEntry } from '@valley/plugin-sdk'
+import type { DatasetRecord, PluginDatasetApi, PluginIndexEntry } from '@valley/plugin-sdk'
 import { AUDIO_EXTENSIONS, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS, fileExtension } from '@valley/plugin-sdk/fileTypes'
 import type { CSSProperties } from 'react'
 import type { CoverCrop, HistoryEntry, Playlist, QueueEntry, Track } from './types'
@@ -55,10 +55,28 @@ export function applyDeleteSong(playlists: Playlist[], songId: string): Playlist
 }
 
 /** Most-recent-first, de-duplicated play history resolved to tracks. */
-export function dedupeHistory(entries: HistoryEntry[], byId: Map<string, Track>): Track[] {
+/** Distinct songs the player's History lists, newest first. */
+export const HISTORY_LIMIT = 100
+
+/** The host's maximum for one `in` list filter. */
+const KEY_QUERY_BATCH = 100
+
+/** Rows by id, read with one `in` query per 100 ids, one batch at a time: a request per id overflows the guest's request queue. */
+export async function rowsById<T extends DatasetRecord>(dataset: Pick<PluginDatasetApi<T>, 'query'>, ids: readonly string[]): Promise<Map<string, T>> {
+  const unique = [...new Set(ids)]
+  const rows = new Map<string, T>()
+  for (let start = 0; start < unique.length; start += KEY_QUERY_BATCH) {
+    const batch = unique.slice(start, start + KEY_QUERY_BATCH)
+    const page = await dataset.query({ where: { id: { in: batch } }, limit: batch.length })
+    for (const row of page.rows) rows.set(String(row.id), row)
+  }
+  return rows
+}
+
+export function dedupeHistory(entries: HistoryEntry[], byId: Map<string, Track>, limit = Infinity): Track[] {
   const out: Track[] = []
   const seen = new Set<string>()
-  for (let i = entries.length - 1; i >= 0; i--) {
+  for (let i = entries.length - 1; i >= 0 && out.length < limit; i--) {
     const id = entries[i]?.songId
     if (!id || seen.has(id)) continue
     const track = byId.get(id)

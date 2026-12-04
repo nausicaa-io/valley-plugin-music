@@ -378,6 +378,24 @@ describe('persistent Music queue', () => {
     await f.backend.dispose()
   })
 
+  it('reads a queue longer than the guest request queue in batches of 100 keys', async () => {
+    const extra = Array.from({ length: 147 }, (_, index) => ({ id: `leaf${index}`, file: `Music/leaf${index}.mp3`, title: `Leaf ${index}`, artist: 'Forest' }))
+    const f = fixture([], extra)
+    const dataset = f.api.data.dataset.bind(f.api.data)
+    const batches: number[] = [], gets: unknown[] = []
+    vi.spyOn(f.api.data, 'dataset').mockImplementation(id => {
+      const handle = dataset(id)
+      return { ...handle, query: (query: Parameters<typeof handle.query>[0]) => { const keys = (query?.where?.id as { in?: unknown[] } | undefined)?.in; if (keys) batches.push(keys.length); return handle.query(query) }, get: (key: Parameters<typeof handle.get>[0]) => { gets.push(key.id); return handle.get(key) } }
+    })
+    const ids = ['fern', 'moss', 'canopy', ...extra.map(track => track.id)]
+    await f.backend.dispatch({ type: 'start', ids, index: 0 })
+    expect(batches).toEqual([100, 50])
+    expect(gets).toEqual(['fern'])
+    expect(f.backend.snapshot().queue.map(track => track.id)).toEqual(ids)
+    expect(f.backend.snapshot().error).toBeFalsy()
+    await f.backend.dispose()
+  })
+
   it('rereads only the queued tracks a change names and keeps a deleted queued track', async () => {
     const f = fixture()
     await f.backend.dispatch({ type: 'start', ids: ['fern', 'moss'], index: 0 })
@@ -385,7 +403,7 @@ describe('persistent Music queue', () => {
     const queries: string[] = [], gets: unknown[] = []
     vi.spyOn(f.api.data, 'dataset').mockImplementation(id => {
       const handle = dataset(id)
-      return { ...handle, query: (query: Parameters<typeof handle.query>[0]) => { queries.push(id); return handle.query(query) }, get: (key: Parameters<typeof handle.get>[0]) => { gets.push(key.id); return handle.get(key) } }
+      return { ...handle, query: (query: Parameters<typeof handle.query>[0]) => { const keys = (query?.where?.id as { in?: unknown[] } | undefined)?.in; if (keys) gets.push(...keys); else queries.push(id); return handle.query(query) } }
     })
     await dataset('music.tracks').update({ id: 'moss' }, { title: 'Moss bank' })
     await vi.waitFor(() => expect(f.backend.snapshot().queue).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'moss', title: 'Moss bank' })])))
