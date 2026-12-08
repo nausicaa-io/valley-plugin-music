@@ -230,6 +230,8 @@ export interface MusicSnapshot {
   libraryMode: LibraryMode
   /** The library the left sidebar shows: the focused Music tab's, else `libraryMode`. */
   panelLibraryMode: LibraryMode
+  /** The only library shown when just Music or just Podcasts is switched on; null shows both. */
+  libraryLock: LibraryMode | null
   podcastView: PodcastView
   podcastCanGoBack: boolean
   podcastCanGoForward: boolean
@@ -302,6 +304,7 @@ export class MusicStore {
   private offActiveTab: () => void
   private mainTabTitle = ''
   private observedLibraryMode: LibraryMode
+  private observedLibraryLock: LibraryMode | null = null
   private podcastView: PodcastView = { mode: 'home' }
   private podcastHistory: PodcastView[] = [{ mode: 'home' }]
   private podcastHistoryIndex = 0
@@ -384,6 +387,7 @@ export class MusicStore {
     this.observedMusicPath = this.musicPath()
     this.observedPodcastPath = this.podcastPath()
     this.observedLibraryMode = this.libraryMode()
+    this.observedLibraryLock = this.libraryLock()
     this.episodeProgress = readProgress(api.settings.get()[PROGRESS_SETTINGS_KEY])
     this.progressLoaded = api.data.files.readText(PROGRESS_FILE).then(text => {
       if (!text || this.disposed) return
@@ -619,7 +623,8 @@ export class MusicStore {
       rightPanelScrollTop: this.rightPanelScrollTop,
       rightViewNonce: this.rightViewNonce,
       libraryMode: this.libraryMode(),
-      panelLibraryMode: this.activeTabLibrary ?? this.libraryMode(),
+      panelLibraryMode: this.libraryLock() ?? this.activeTabLibrary ?? this.libraryMode(),
+      libraryLock: this.libraryLock(),
       podcastView: this.podcastView,
       podcastCanGoBack: this.podcastHistoryIndex > 0,
       podcastCanGoForward: this.podcastHistoryIndex < this.podcastHistory.length - 1
@@ -888,7 +893,16 @@ export class MusicStore {
     return normalizeMusicPath(this.api.settings.get().podcastPath)
   }
 
+  /** Music and Podcasts each have a switch; with only one on, that library is the only one shown. Both off shows both. */
+  libraryLock(): LibraryMode | null {
+    const settings = this.api.settings.get()
+    const music = settings.showMusic !== false, podcast = settings.showPodcasts !== false
+    return music === podcast ? null : music ? 'music' : 'podcast'
+  }
+
   libraryMode(): LibraryMode {
+    const lock = this.libraryLock()
+    if (lock) return lock
     const persisted: LibraryMode = this.api.settings.get().libraryMode === 'podcast' ? 'podcast' : 'music'
     if (this.libraryModeOverride !== null) {
       if (persisted === this.libraryModeOverride) this.libraryModeOverride = null
@@ -956,6 +970,7 @@ export class MusicStore {
 
   /** The sidebar toggle: switches the focused Music tab, so the sidebar and the page always show one library. */
   showLibrary(mode: LibraryMode): void {
+    if (this.libraryLock()) return
     const tab = this.api.getState().activePluginTab
     const nav = tab?.pluginId === MUSIC_PLUGIN_ID && tab.instanceId ? pinnedNavigator(this, tab.instanceId) : null
     if (!nav) {
@@ -978,6 +993,8 @@ export class MusicStore {
   }
 
   setLibraryMode(mode: LibraryMode): void {
+    const lock = this.libraryLock()
+    if (lock && mode !== lock) return
     const followedTab = this.activeTabLibrary !== null
     this.activeTabLibrary = null
     if (mode === this.libraryMode()) {
@@ -1228,9 +1245,10 @@ export class MusicStore {
   /** A folder chosen outside this store (Settings, automation, another window) rescans the library. */
   private onSettingsChanged(): void {
     if (this.disposed) return
-    const mode = this.libraryMode()
-    if (mode !== this.observedLibraryMode) {
+    const mode = this.libraryMode(), lock = this.libraryLock()
+    if (mode !== this.observedLibraryMode || lock !== this.observedLibraryLock) {
       this.observedLibraryMode = mode
+      this.observedLibraryLock = lock
       this.emitView()
     }
     const path = this.musicPath(), podcastPath = this.podcastPath()

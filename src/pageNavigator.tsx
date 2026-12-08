@@ -265,7 +265,7 @@ class PinnedPageNavigator implements PageNavigator {
 
   /** The library this tab shows; it starts with its destination's and the sidebar toggle switches it. */
   get library(): LibraryMode {
-    return this.currentLibrary
+    return this.store.libraryLock() ?? this.currentLibrary
   }
 
   /** Switch this tab to the other library's home page (the sidebar toggle while this tab is focused). */

@@ -439,7 +439,7 @@ export const Panel: FC = () => {
     <div className="panel-header">
       <span className="panel-title">{podcastMode ? uiText('music.podcasts') : uiText('auto.131260cbfbb0')}</span>
       <div className="music-panel-actions">
-        <button
+        {!snap.libraryLock && <button
           className="music-mode-toggle"
           onClick={() => {
             store.setLeftPanelSearch('')
@@ -449,7 +449,7 @@ export const Panel: FC = () => {
           title={switchLabel}
         >
           {podcastMode ? <Music /> : <Podcast />}
-        </button>
+        </button>}
         <button
           className="plugin-open-page"
           onClick={openLibraryPage}

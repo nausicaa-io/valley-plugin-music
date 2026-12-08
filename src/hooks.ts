@@ -54,6 +54,7 @@ const EMPTY: MusicSnapshot = {
   rightViewNonce: 0,
   libraryMode: 'music',
   panelLibraryMode: 'music',
+  libraryLock: null,
   podcastView: { mode: 'home' },
   podcastCanGoBack: false,
   podcastCanGoForward: false,

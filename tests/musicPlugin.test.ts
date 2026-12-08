@@ -3326,6 +3326,39 @@ describe('Music pinned tabs (⌘-click opens a destination in a new tab)', () =>
     } finally { await dispose() }
   })
 
+  it('shows only the switched-on library, keeps both folders, and shows both when both are off', async () => {
+    const { mock, store, dispose } = await setup()
+    try {
+      const calls = (mock.api.registerView as unknown as { mock: { calls: [string, React.ComponentType][] } }).mock.calls
+      render(React.createElement(calls.find(([key]) => key === 'music.panel')![1]))
+      const podcastTab = formatPageTarget({ kind: 'podcasts' }, 'p1')
+      const folders = { musicPath: mock.api.settings.get().musicPath, podcastPath: mock.api.settings.get().podcastPath }
+      expect(store.getSnapshot().libraryLock).toBeNull()
+      expect(document.querySelector('.music-mode-toggle')).not.toBeNull()
+
+      await act(async () => { await mock.api.settings.set('showPodcasts', false) })
+      expect(store.getSnapshot()).toMatchObject({ libraryLock: 'music', libraryMode: 'music', panelLibraryMode: 'music' })
+      expect(document.querySelector('.music-mode-toggle')).toBeNull()
+      act(() => mock.emitState({ activePluginTab: { pluginId: 'music', instanceId: podcastTab } }))
+      expect(pinnedNavigator(store, podcastTab)!.library).toBe('music')
+      expect(store.getSnapshot().panelLibraryMode).toBe('music')
+      store.setLibraryMode('podcast')
+      store.showLibrary('podcast')
+      expect(store.getSnapshot().libraryMode).toBe('music')
+      expect(mock.api.settings.get().libraryMode).not.toBe('podcast')
+
+      await act(async () => { await mock.api.settings.set('showPodcasts', true); await mock.api.settings.set('showMusic', false) })
+      expect(store.getSnapshot()).toMatchObject({ libraryLock: 'podcast', libraryMode: 'podcast', panelLibraryMode: 'podcast' })
+      expect(document.querySelector('.music-mode-toggle')).toBeNull()
+
+      await act(async () => { await mock.api.settings.set('showPodcasts', false) })
+      expect(store.getSnapshot().libraryLock).toBeNull()
+      expect(document.querySelector('.music-mode-toggle')).not.toBeNull()
+      expect(pinnedNavigator(store, podcastTab)!.library).toBe('podcast')
+      expect({ musicPath: mock.api.settings.get().musicPath, podcastPath: mock.api.settings.get().podcastPath }).toEqual(folders)
+    } finally { await dispose() }
+  })
+
   it('opens ⌘-clicked and middle-clicked sidebar rows in new pinned tabs; a plain click is unchanged', async () => {
     const { mock, store, dispose, mossArtist, openMainTab } = await setup()
     try {

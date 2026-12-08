@@ -362,6 +362,28 @@
         "required": false
       },
       {
+        "key": "showMusic",
+        "label": "Show Music",
+        "type": "custom",
+        "settingsVisible": false,
+        "schema": {
+          "type": "boolean"
+        },
+        "default": true,
+        "labelKey": "music.settings.showMusic"
+      },
+      {
+        "key": "showPodcasts",
+        "label": "Show Podcasts",
+        "type": "custom",
+        "settingsVisible": false,
+        "schema": {
+          "type": "boolean"
+        },
+        "default": true,
+        "labelKey": "music.settings.showPodcasts"
+      },
+      {
         "key": "libraryMode",
         "label": "Library mode",
         "type": "custom",

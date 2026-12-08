@@ -121,12 +121,18 @@ export const Settings: FC = () => {
     } finally { setSaving(false) }
   }
 
-  const { Section } = api.ui.settings
+  const { Section, Row, Toggle } = api.ui.settings
+  const libraryToggle = (key: 'showMusic' | 'showPodcasts', title: string, text: string) => (
+    <Row title={title} description={text}>
+      <Toggle checked={api.settings.get()[key] !== false} onChange={(value) => void api.settings.set(key, value)} label={title} disabled={!store} />
+    </Row>
+  )
   const rescanDisabled = !store || saving || (!snap.musicPath && !snap.podcastPath)
 
   return (
     <>
       <Section className="music-settings">
+        {libraryToggle('showMusic', uiText('music.settings.showMusic'), uiText('music.settings.showMusicDesc'))}
         <FolderRow
           value={snap.musicPath}
           draft={musicDraft}
@@ -142,6 +148,7 @@ export const Settings: FC = () => {
         />
       </Section>
       <Section className="music-settings" title={uiText('music.podcasts')}>
+        {libraryToggle('showPodcasts', uiText('music.settings.showPodcasts'), uiText('music.settings.showPodcastsDesc'))}
         <FolderRow
           value={snap.podcastPath}
           draft={podcastDraft}
