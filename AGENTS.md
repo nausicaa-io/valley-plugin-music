@@ -8,7 +8,7 @@ Music & Podcasts is a music and podcast library and player with page, sidebar, p
 
 - The library is the Music folder and the Podcast folder only (18 Nov): the plugin observes just those two index scopes, cover choosers list only the images of that library's folder, and the arrangement inside the folders carries no meaning. A show is the episode's Show (album) tag or edited Show, else its folder name.
 - Podcast mode is a library mode toggled from the left panel header; the podcast folder is a realm-relative setting in its own Podcasts settings section.
-- Show Music and Show Podcasts are two switches (8 Dec): with only one on, that library is the only one shown (sidebar, page, tabs) and the panel's library switch is hidden; with both on or both off, both are shown. Switching one off never clears its saved folder.
+- Show Music and Show Podcasts are two switches (8 Dec): with only one on, that library is the only one shown (sidebar, page, tabs) and the panel's library switch is hidden; with both on, both are shown. They are never both off: switching off the last one switches the other on (a both-off state saved before 3.1.11 shows both, with both switches on). Switching one off never clears its saved folder.
 - Each track's realm path is stored in the `tracks` dataset and does not follow file moves: repoint those paths with Music disabled before moving or renaming the library folders.
 - Recently played cards keep their session order during playback, pause, metadata edits and navigation; their order refreshes only on an explicit library refresh or plugin reload. Play history keeps recording normally.
 

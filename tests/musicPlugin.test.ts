@@ -3326,7 +3326,7 @@ describe('Music pinned tabs (⌘-click opens a destination in a new tab)', () =>
     } finally { await dispose() }
   })
 
-  it('shows only the switched-on library, keeps both folders, and shows both when both are off', async () => {
+  it('shows only the switched-on library, keeps both folders, and never leaves both off', async () => {
     const { mock, store, dispose } = await setup()
     try {
       const calls = (mock.api.registerView as unknown as { mock: { calls: [string, React.ComponentType][] } }).mock.calls
@@ -3351,7 +3351,18 @@ describe('Music pinned tabs (⌘-click opens a destination in a new tab)', () =>
       expect(store.getSnapshot()).toMatchObject({ libraryLock: 'podcast', libraryMode: 'podcast', panelLibraryMode: 'podcast' })
       expect(document.querySelector('.music-mode-toggle')).toBeNull()
 
-      await act(async () => { await mock.api.settings.set('showPodcasts', false) })
+      // Switching off the last library switches the other one on: never both off.
+      await act(async () => { await store.setLibraryShown('podcast', false) })
+      expect(mock.api.settings.get()).toMatchObject({ showMusic: true, showPodcasts: false })
+      expect(store.getSnapshot()).toMatchObject({ libraryLock: 'music', libraryMode: 'music' })
+      await act(async () => { await store.setLibraryShown('music', false) })
+      expect(mock.api.settings.get()).toMatchObject({ showMusic: false, showPodcasts: true })
+      expect(store.getSnapshot()).toMatchObject({ libraryLock: 'podcast', libraryMode: 'podcast' })
+      await act(async () => { await store.setLibraryShown('music', true) })
+      expect(store.getSnapshot().libraryLock).toBeNull()
+
+      // A both-off state saved before 3.1.11 shows both libraries.
+      await act(async () => { await mock.api.settings.set('showMusic', false); await mock.api.settings.set('showPodcasts', false) })
       expect(store.getSnapshot().libraryLock).toBeNull()
       expect(document.querySelector('.music-mode-toggle')).not.toBeNull()
       expect(pinnedNavigator(store, podcastTab)!.library).toBe('podcast')

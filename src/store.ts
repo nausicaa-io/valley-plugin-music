@@ -893,11 +893,17 @@ export class MusicStore {
     return normalizeMusicPath(this.api.settings.get().podcastPath)
   }
 
-  /** Music and Podcasts each have a switch; with only one on, that library is the only one shown. Both off shows both. */
+  /** Music and Podcasts each have a switch; with only one on, that library is the only one shown. Both off (saved before 3.1.11) shows both. */
   libraryLock(): LibraryMode | null {
     const settings = this.api.settings.get()
     const music = settings.showMusic !== false, podcast = settings.showPodcasts !== false
     return music === podcast ? null : music ? 'music' : 'podcast'
+  }
+
+  /** Music and Podcasts are never both off: switching one off switches the other on first. */
+  async setLibraryShown(library: LibraryMode, shown: boolean): Promise<void> {
+    if (!shown) await this.api.settings.set(library === 'music' ? 'showPodcasts' : 'showMusic', true)
+    await this.api.settings.set(library === 'music' ? 'showMusic' : 'showPodcasts', shown)
   }
 
   libraryMode(): LibraryMode {
