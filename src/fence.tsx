@@ -86,7 +86,7 @@ function ensureStyles(): void {
 .music-fence-icon:disabled { opacity: .4; cursor: default; background: none; }
 .music-fence-icon svg { width: 15px; height: 15px; }
 .music-fence-play { width: 28px; height: 28px; display: grid; place-items: center; border: none; border-radius: 50%; padding: 0;
-  background: var(--accent-color); color: #fff; cursor: pointer; transition: filter .12s ease; }
+  background: var(--accent-color); color: var(--accent-button-text, #fff); cursor: pointer; transition: filter .12s ease; }
 .music-fence-play:hover { filter: brightness(1.1); }
 .music-fence-play:disabled { opacity: .4; cursor: default; filter: none; }
 .music-fence-play svg { width: 12px; height: 12px; fill: currentColor; stroke: none; }
