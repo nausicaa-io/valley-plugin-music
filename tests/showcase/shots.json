@@ -1,0 +1,119 @@
+{
+  "realm": "preview",
+  "viewport": {
+    "width": 1600,
+    "height": 1000,
+    "deviceScaleFactor": 1
+  },
+  "themes": [
+    "dark",
+    "light"
+  ],
+  "shots": [
+    {
+      "name": "home",
+      "alt": "Music home with playlists, artists and recently played songs beside the player and Up Next",
+      "steps": [
+        "key:Escape",
+        "key:Escape",
+        "eval:document.querySelectorAll('.notification-dismiss').forEach(b=>b.click()),true",
+        "eval:document.querySelectorAll('.tab-close').forEach(b=>b.click()),true",
+        "wait:500",
+        "cmd:music:volume|{\"level\":0}",
+        "cmd:music:open-page|{}",
+        "side:music",
+        "close:left",
+        "tryclick:music|[aria-label=\"Switch to music\"]||left_sidebar",
+        "cmd:music:playlist|{\"name\":\"Studio focus\"}",
+        "wait:1500",
+        "cmd:music:seek|{\"seconds\":72}",
+        "click:music|.music-header-home||main_workspace",
+        "right:music",
+        "close:right",
+        "wait:3000",
+        "feval:document.activeElement?.blur?.(),true"
+      ]
+    },
+    {
+      "name": "playlist",
+      "alt": "Playlist page with the song that is playing, next to the Music sidebar with playlists and artists",
+      "steps": [
+        "key:Escape",
+        "key:Escape",
+        "eval:document.querySelectorAll('.notification-dismiss').forEach(b=>b.click()),true",
+        "eval:document.querySelectorAll('.tab-close').forEach(b=>b.click()),true",
+        "wait:500",
+        "cmd:music:volume|{\"level\":0}",
+        "cmd:music:open-page|{}",
+        "side:music",
+        "close:left",
+        "tryclick:music|[aria-label=\"Switch to music\"]||left_sidebar",
+        "cmd:music:playlist|{\"name\":\"Friday wind-down\",\"index\":1}",
+        "wait:1500",
+        "cmd:music:seek|{\"seconds\":95}",
+        "cmd:music:open-playlist|{\"name\":\"Friday wind-down\"}",
+        "wait:2500",
+        "feval:document.activeElement?.blur?.(),true"
+      ]
+    },
+    {
+      "name": "podcast",
+      "alt": "Podcast player with playback speed, key moments and show notes beside the podcast library",
+      "steps": [
+        "key:Escape",
+        "key:Escape",
+        "eval:document.querySelectorAll('.notification-dismiss').forEach(b=>b.click()),true",
+        "eval:document.querySelectorAll('.tab-close').forEach(b=>b.click()),true",
+        "wait:500",
+        "cmd:music:volume|{\"level\":0}",
+        "cmd:music:open-page|{}",
+        "side:music",
+        "close:left",
+        "tryclick:music|[aria-label=\"Switch to music\"]||left_sidebar",
+        "tryclick:music|[aria-label=\"Switch to podcasts\"]||left_sidebar",
+        "wait:800",
+        "click:music|[data-track-id=\"episode-03\"] .music-row-play||left_sidebar",
+        "wait:1500",
+        "click:music|.music-header-home||main_workspace",
+        "right:music",
+        "close:right",
+        "wait:3000",
+        "feval:document.activeElement?.blur?.(),true"
+      ]
+    },
+    {
+      "name": "editor",
+      "alt": "Editing a song's title, artist, album, credits, genre, year and lyrics",
+      "steps": [
+        "key:Escape",
+        "key:Escape",
+        "eval:document.querySelectorAll('.notification-dismiss').forEach(b=>b.click()),true",
+        "eval:document.querySelectorAll('.tab-close').forEach(b=>b.click()),true",
+        "wait:500",
+        "cmd:music:open-playlist|{\"name\":\"Friday wind-down\"}",
+        "close:",
+        "wait:2000",
+        "peval:music|(()=>{const r=[...document.querySelectorAll('.music-pl-row')].find(e=>e.textContent.includes('Slow Compass'));const b=r.getBoundingClientRect();r.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:b.x+200,clientY:b.y+10}));return true})()|main_workspace",
+        "wait:800",
+        "hclick:.ctx-menu-copy|Edit song",
+        "wait:2500",
+        "feval:document.activeElement?.blur?.(),true"
+      ]
+    },
+    {
+      "name": "codeblock",
+      "alt": "A note with music code blocks: a playlist, a podcast episode and a show's latest episodes",
+      "steps": [
+        "key:Escape",
+        "key:Escape",
+        "eval:document.querySelectorAll('.notification-dismiss').forEach(b=>b.click()),true",
+        "eval:document.querySelectorAll('.tab-close').forEach(b=>b.click()),true",
+        "wait:500",
+        "cmd:file:open|{\"path\":\"Studio/Listening.md\"}",
+        "close:",
+        "wait:6000",
+        "feval:document.activeElement?.blur?.(),true"
+      ]
+    }
+  ]
+}
