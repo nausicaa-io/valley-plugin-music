@@ -1,5 +1,7 @@
 # Music & Podcasts
 
+## Your music and podcasts, always in reach
+
 Play the music and podcasts in your realm without leaving your notes: a library in a tab, a player in the sidebar, playlists, artists and listening history, podcast speed and key moments, and songs or episodes inside any note.
 
 ![Music home with playlists, artists and recently played songs beside the player and Up Next](gallery/dark/home.png)
