@@ -38,7 +38,9 @@ describe('Music\'s declared commands, views and tools', () => {
     const decided = (id: string, decision: string) => Object.entries(presets.find((preset) => preset.id === id)!.entries.commands).filter(([, entry]) => entry.decision === decision).map(([name]) => name).sort()
     expect(decided('recommended', 'allow')).toEqual(['back', 'pause', 'play', 'play-last', 'play-next', 'playlist', 'playlist-last', 'playlist-next', 'resume', 'shuffle', 'skip', 'stop', 'volume'])
     expect(presets.filter(({ id }) => id !== 'recommended').flatMap(({ id }) => decided(id, 'allow'))).toEqual([])
-    expect(names.filter((name) => !decided('blocked', 'deny').includes(name))).toEqual([])
+    expect([...own].filter((name) => !decided('blocked', 'deny').includes(name))).toEqual([])
+    // Valley offers an applied preset again only when its version went up; 3.1.14 had 1 for all four.
+    expect(Object.fromEntries(config.guardPresets.presets.map(({ id, version }) => [id, version]))).toEqual({ recommended: 2, 'ask-for-writes': 1, 'read-only': 1, blocked: 2 })
   })
 
   it('edits Properties through a declared write and reports a surface in every slot it fills', () => {

@@ -517,7 +517,7 @@
       {
         "id": "recommended",
         "label": "Recommended",
-        "version": 1,
+        "version": 2,
         "description": "Playback and library reads run freely; playlist edits ask first.",
         "entries": {
           "commands": {
@@ -652,7 +652,7 @@
       {
         "id": "blocked",
         "label": "Blocked",
-        "version": 1,
+        "version": 2,
         "description": "No music actions at all.",
         "entries": {
           "commands": {
@@ -781,7 +781,51 @@
             },
             "clear-queue": {
               "decision": "deny"
-            }
+            },
+            "open-media": { "decision": "deny" },
+            "history": { "decision": "deny" },
+            "library-query": { "decision": "deny" },
+            "repeat": { "decision": "deny" },
+            "queue-reorder": { "decision": "deny" },
+            "playlist-reorder": { "decision": "deny" },
+            "track-delete": { "decision": "deny" },
+            "artist-update": { "decision": "deny" },
+            "artist-merge": { "decision": "deny" },
+            "properties-update": { "decision": "deny" },
+            "playback.snapshot": { "decision": "deny" },
+            "playback.resume": { "decision": "deny" },
+            "playback.toggle": { "decision": "deny" },
+            "playback.pause": { "decision": "deny" },
+            "playback.next": { "decision": "deny" },
+            "playback.previous": { "decision": "deny" },
+            "playback.clear": { "decision": "deny" },
+            "playback.stop": { "decision": "deny" },
+            "playback.eject": { "decision": "deny" },
+            "playback.repeat": { "decision": "deny" },
+            "playback.shuffle": { "decision": "deny" },
+            "playback.flush": { "decision": "deny" },
+            "playback.start": { "decision": "deny" },
+            "playback.seek": { "decision": "deny" },
+            "playback.volume": { "decision": "deny" },
+            "playback.add": { "decision": "deny" },
+            "playback.remove": { "decision": "deny" },
+            "playback.playQueued": { "decision": "deny" },
+            "playback.reorder": { "decision": "deny" },
+            "library.list": { "decision": "deny" },
+            "library.rescan": { "decision": "deny" },
+            "track.read": { "decision": "deny" },
+            "track.update": { "decision": "deny" },
+            "track.delete": { "decision": "deny" },
+            "track.restore": { "decision": "deny" },
+            "playlist.read": { "decision": "deny" },
+            "playlist.create": { "decision": "deny" },
+            "playlist.update": { "decision": "deny" },
+            "playlist.delete": { "decision": "deny" },
+            "artist.read": { "decision": "deny" },
+            "artist.update": { "decision": "deny" },
+            "artist.rename": { "decision": "deny" },
+            "artist.merge": { "decision": "deny" },
+            "artist.unmerge": { "decision": "deny" }
           }
         }
       }

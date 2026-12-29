@@ -25,7 +25,7 @@ import { SongEditor } from '../src/SongEditor'
 import { Page } from '../src/Page'
 import { injectStyles } from '../src/styles'
 import { Player } from '../src/Player'
-import { NowPlaying } from '../src/surfaces'
+import { NowPlaying, registerMusicSurfaces } from '../src/surfaces'
 import { Cover } from '../src/Panel'
 import { PodcastPanelBody } from '../src/PodcastViews'
 import { formatPageTarget, parsePageTarget, pinnedNavigator } from '../src/pageNavigator'
@@ -3006,6 +3006,20 @@ describe('Music song editing and presentation', () => {
       expect(store.getSnapshot()).toMatchObject({ pageView: { mode: 'home' }, pageSearch: '' })
       expect(bar.read().title).toBe('Music')
     } finally { await dispose() }
+  })
+
+  it('does not call a page gone while the library is still loading, so Back can be tried again', async () => {
+    const mock = createMockValleyApi({})
+    const dataset = mock.api.data.dataset, queue = dataset('queue')
+    vi.spyOn(queue, 'query').mockImplementation(() => new Promise(() => {}))
+    vi.spyOn(mock.api.data, 'dataset').mockImplementation(((id) => id === 'queue' ? queue : dataset(id)) as typeof dataset)
+    const store = new MusicStore(mock.api), off = registerMusicSurfaces(mock.api, store)
+    try {
+      expect(store.getSnapshot().loading).toBe(true)
+      const refusal = await mainSurface(mock).showPlace!({ v: 1, library: 'music', view: { mode: 'home' } }).then(() => null, (error: Error & { code?: unknown }) => error)
+      expect(refusal).toBeInstanceOf(Error)
+      expect(refusal!.code).not.toBe(PLACE_GONE)
+    } finally { off(); store.dispose() }
   })
 
   it('makes a step of every page and shows each again without opening, saving or searching anything', async () => {

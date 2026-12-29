@@ -257,7 +257,7 @@ export function registerMusicSurfaces(api: ValleyPluginApi, store: MusicStore): 
   const loaded = async (timeoutMs: number): Promise<void> => {
     if (!store.getSnapshot().loading) return
     await new Promise<void>((resolve, reject) => {
-      const timeout = setTimeout(() => { off(); reject(new Error('Music is still loading; try again')) }, timeoutMs)
+      const timeout = setTimeout(() => { off(); reject(new Error(uiText('auto.78df555a3a52'))) }, timeoutMs)
       const off = store.subscribe(() => { if (!store.getSnapshot().loading) { clearTimeout(timeout); off(); resolve() } })
     })
   }
@@ -294,7 +294,7 @@ export function registerMusicSurfaces(api: ValleyPluginApi, store: MusicStore): 
     },
     showPlace: async (state, instanceId) => {
       const page = readPageState(state)
-      try { await loaded(PLACE_WAIT_MS) } catch { throw placeGone() }
+      if (page) await loaded(PLACE_WAIT_MS)
       if (!page || !store.hasPage(page)) throw placeGone()
       ;(pinnedNavigator(store, instanceId) ?? store).showPage(page)
     },
