@@ -1,12 +1,13 @@
 import Ajv from 'ajv'
 import { createElement, type ComponentType } from 'react'
 import { createMockValleyApi, type MockApiOptions, type MockValleyApi } from '@valley/plugin-testkit'
-import type { PluginBackendApi, PluginBackendCommandContext, PluginBackendOperationContext, ValleyPluginApi } from '@valley/plugin-sdk'
+import type { PluginBackendApi, ValleyPluginApi } from '@valley/plugin-sdk'
 import type { InteropValueSchema } from '@valley/plugin-sdk/pluginSchema'
 import type { ValleyPluginManifest } from '@valley/plugin-sdk/types'
 import { expect } from 'vitest'
 import * as plugin from '../src/index'
 import * as backend from '../src/backend'
+import { startHostBackend } from './hostCalls'
 import manifest from '../manifest.json'
 import config from '../config.json'
 
@@ -20,6 +21,7 @@ export interface DeclaredCommand {
   run: { kind: 'view' | 'backend'; handler: string; request?: { constants?: Record<string, unknown> } }
   revisionMethod?: string
   previewMethod?: string
+  textMethod?: string
 }
 
 export const declared = { ...manifest, ...config } as unknown as ValleyPluginManifest
@@ -41,14 +43,14 @@ export const outputOf = (id: string) => compiled(outputs, id, command(id).output
 export const inputOf = (id: string) => compiled(inputs, id, command(id).input?.schema ?? { type: 'object' })
 
 const views = plugin as unknown as Record<string, Handler>
-const owner = backend as unknown as Record<string, Handler>
 
-/** The plugin's UI module, in which each command's answer is held to the schema `config.json` promises. */
-const checked = Object.fromEntries(VIEW_COMMANDS.map(({ id, sideEffect, run }) => [run.handler, async (input: unknown, context: unknown) => {
+/** The plugin's UI module, in which each command's answer is held to the schema `config.json` promises, and put into words as Valley asks: from the value alone. */
+const checked = Object.fromEntries(VIEW_COMMANDS.map(({ id, sideEffect, run, textMethod }) => [run.handler, async (input: unknown, context: unknown) => {
   const result = await views[run.handler](input, context)
   const value = sideEffect === 'write' ? (result as { value: unknown }).value : result
   const validate = outputOf(id)
   expect(validate(value), `${id}: ${JSON.stringify(validate.errors)}`).toBe(true)
+  if (textMethod) expect(await views[textMethod](JSON.parse(JSON.stringify(value))), `${id}: ${textMethod}`).toMatch(/^(?!.*(undefined|\[object )).+/s)
   return result
 }]))
 
@@ -102,31 +104,17 @@ export const INPUTS: Readonly<Record<string, Record<string, unknown>>> = {
   'artist.merge': { sourceId: 'source', targetId: 'target', ...mergeRevisions }, 'artist.unmerge': { source: artistValue('source'), target: artistValue('target'), ...mergeRevisions }
 }
 
-type Operation = (input: unknown, context: PluginBackendOperationContext) => Promise<unknown>
-
-/** The backend entry started on a mock API, its declared commands run as the host runs them. */
+/** The backend entry started on a mock API, its declared commands run as the host runs them; `run` does not look at their schemas. */
 export function startBackend(api: ValleyPluginApi, extra: object) {
-  const operations = new Map<string, Operation>()
-  const backendApi = { ...api, pluginId: NS, files: { release: async () => {} }, rpc: {
-    emit() {}, handle: () => () => {}, handleOperation: (name: string, handler: Operation) => { operations.set(name, handler); return () => operations.delete(name) }
-  }, ...extra } as unknown as PluginBackendApi
-  const dispose = backend.register(backendApi)
-  /** Runs a command without looking at its schemas. */
-  const run = async (id: string, input: unknown, as = backendApi, cancellation = new AbortController().signal): Promise<unknown> => {
-    const { handler, request } = command(id).run
-    return owner[handler]({ ...input as object, ...request?.constants }, { id: `test-${id}`, api: as, cancellation, execution: { id: 'execution', correlationId: 'correlation' } } as unknown as PluginBackendCommandContext)
-  }
+  const started = startHostBackend(backend, COMMANDS, { ...api, pluginId: NS, files: { release: async () => {} }, rpc: { emit() {} }, ...extra } as unknown as PluginBackendApi)
+  const { run } = started
   /** Runs a command and holds its input and its answer to their schemas. */
-  const invoke = async (id: string, input: unknown, as = backendApi, cancellation?: AbortSignal): Promise<Record<string, any>> => {
+  const invoke = async (id: string, input: unknown, as = started.api, cancellation?: AbortSignal): Promise<Record<string, any>> => {
     expect(inputOf(id)(input), JSON.stringify(inputOf(id).errors)).toBe(true)
     const result = await run(id, input, as, cancellation)
     expect(outputOf(id)(result), `${id}: ${JSON.stringify(outputOf(id).errors)}`).toBe(true)
     expect(outputOf(id)({}), id).toBe(false)
     return result as Record<string, any>
   }
-  const revision = async (id: string, input: unknown): Promise<unknown> => operations.get(command(id).revisionMethod!)!(
-    { input: { ...input as object, ...command(id).run.request?.constants }, execution: { id: 'execution' } },
-    { id: `revision-${id}`, api: backendApi, cancellation: new AbortController().signal } as PluginBackendOperationContext
-  )
-  return { api: backendApi, operations, run, invoke, revision, dispose }
+  return { ...started, invoke, dispose: started.dispose as () => Promise<void> }
 }
