@@ -1,6 +1,5 @@
 import { React, api } from './runtime'
 import type { FC } from 'react'
-import type { MainWorkspaceViewProps } from '@valley/plugin-sdk'
 import { IMAGE_EXTENSIONS, assetUrlForRelPath, fileExtension } from '@valley/plugin-sdk/fileTypes'
 import { useMusic, useMusicCover, useMusicIndex } from './hooks'
 import { ArtistLinks } from './ArtistLinks'
@@ -10,7 +9,6 @@ import { Cover, CoverImg, CoverPlaceholder, SongRow } from './Panel'
 import type { Artist, CoverCrop, Playlist, Track } from './types'
 import { tracksForArtist } from './artists'
 import { PodcastPage } from './PodcastViews'
-import { PageHeader } from './PageHeader'
 import { musicCount, uiText } from './localization'
 import { PageNavigatorProvider, navigateOrOpenTab, onMiddleClick, pinnedNavigator, usePageNavState, usePageNavigator, type PageNavigator } from './pageNavigator'
 import {
@@ -29,8 +27,7 @@ import {
   Trash,
   TrendingUp,
   User,
-  X,
-  Headphones
+  X
 } from './icons'
 
 const CENTERED: Omit<CoverCrop, 'image'> = { x: 50, y: 50, zoom: 1 }
@@ -822,7 +819,7 @@ export const CoverActions: FC<{
   )
 }
 
-/** One artist opened full-width (Spotify-style): image, bio, every credited song. */
+/** One artist opened full-width: image, bio, every credited song. */
 const ArtistDetail: FC<{ artistId: string; onBack: () => void }> = ({ artistId, onBack }) => {
   const { store, snap } = useMusic(false)
   const { openSongMenu, songEditor } = useSongMenu()
@@ -1004,18 +1001,19 @@ const ArtistDetail: FC<{ artistId: string; onBack: () => void }> = ({ artistId, 
 }
 
 /**
- * The full library page (`music.page`, main workspace) in the selected library mode.
+ * The full library page (`page`, main workspace) in the selected library mode.
  * A tab opened with ⌘-click carries its destination as `instanceId` and keeps its
  * own page state; the main tab (no instance id) follows the store's global page.
+ * Its header and its Back and Forward are Valley's (`src/surfaces.tsx`).
  */
-export const Page: FC<MainWorkspaceViewProps> = (props) => {
+export const Page: FC<{ instanceId?: string }> = ({ instanceId }) => {
   const { store, snap } = useMusic(false)
-  const pinned = React.useMemo(() => (store ? pinnedNavigator(store, props.instanceId) : null), [store, props.instanceId])
-  if (pinned) return <PinnedPage {...props} navigator={pinned} />
-  return snap.libraryMode === 'podcast' ? <PodcastPage {...props} /> : <MusicPage {...props} />
+  const pinned = React.useMemo(() => (store ? pinnedNavigator(store, instanceId) : null), [store, instanceId])
+  if (pinned) return <PinnedPage navigator={pinned} />
+  return snap.libraryMode === 'podcast' ? <PodcastPage /> : <MusicPage />
 }
 
-const PinnedPage: FC<MainWorkspaceViewProps & { navigator: PageNavigator }> = ({ navigator, ...props }) => {
+const PinnedPage: FC<{ navigator: PageNavigator }> = ({ navigator }) => {
   const { snap } = useMusic(false)
   usePageNavState(navigator)
   const library = navigator.library ?? 'music'
@@ -1026,12 +1024,12 @@ const PinnedPage: FC<MainWorkspaceViewProps & { navigator: PageNavigator }> = ({
   if (!loadedOnce.current) return null
   return (
     <PageNavigatorProvider navigator={navigator}>
-      {library === 'podcast' ? <PodcastPage {...props} /> : <MusicPage {...props} />}
+      {library === 'podcast' ? <PodcastPage /> : <MusicPage />}
     </PageNavigatorProvider>
   )
 }
 
-const MusicPage: FC<MainWorkspaceViewProps> = ({ navigation }) => {
+const MusicPage: FC = () => {
   const { store, snap } = useMusic(false)
   const nav = usePageNavigator(store)
   const navState = usePageNavState(nav)
@@ -1046,17 +1044,6 @@ const MusicPage: FC<MainWorkspaceViewProps> = ({ navigation }) => {
     .map(artist => ({ artist, tracks: tracksForArtist(snap.tracks, artist) }))
     .filter(entry => entry.tracks.length > 0)
     .sort((a, b) => b.tracks.length - a.tracks.length || a.artist.name.localeCompare(b.artist.name)), [snap.artists, snap.tracks])
-
-  React.useEffect(() => {
-    if (!nav) return
-    navigation.setController({
-      canGoBack: navState.canGoBack,
-      canGoForward: navState.canGoForward,
-      goBack: () => nav.goPageHistory(-1),
-      goForward: () => nav.goPageHistory(1)
-    })
-    return () => navigation.setController(null)
-  }, [navigation, navState.canGoBack, navState.canGoForward, nav])
 
   React.useEffect(() => {
     if (creating) newRef.current?.focus()
@@ -1094,35 +1081,14 @@ const MusicPage: FC<MainWorkspaceViewProps> = ({ navigation }) => {
   }
 
   const query = navState.pageSearch
-  const setQuery = (value: string): void => nav?.setPageSearch(value)
   const q = query.trim().toLowerCase()
   const searchResults = React.useMemo(() => q ? searchTracks(snap.tracks, q, true) : null, [q, snap.tracks])
 
-  const playlistId = pageView.mode === 'playlist' ? pageView.id : null
-  const playlist = snap.playlists.find(item => item.id === playlistId)
-  const artist = pageView.mode === 'artist' ? snap.artists.find(item => item.id === pageView.id) : null
   if (!store || !nav) return null
-
-  const pageSong = pageView.mode === 'song' ? snap.tracks.find(item => item.id === pageView.id) : undefined
-  const header = playlist ? { title: playlist.name, icon: <ListMusic /> }
-    : artist ? { title: artist.name, icon: <User /> }
-      : pageSong ? { title: pageSong.title, icon: <Music /> }
-        : { title: uiText('plugin.music.name'), icon: <Headphones /> }
 
   return (
     <div ref={scrollRef} className="music-page hidescrollbar">
       {songEditor}
-      <div className="music-page-header">
-        <PageHeader
-          title={header.title}
-          icon={header.icon}
-          homeLabel={uiText('auto.315fed0ac88a')}
-          onHome={(e) => navigateOrOpenTab(e, store, { kind: 'home' }, () => { setQuery(''); nav.showHome() })}
-          query={query}
-          onQuery={setQuery}
-          placeholder={uiText('auto.8d563eb9d8b9')}
-        />
-      </div>
 
       {searchResults ? (
         <div className="music-page-body">

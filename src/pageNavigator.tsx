@@ -1,21 +1,17 @@
 import { React, api } from './runtime'
 import { uiText } from './localization'
-import type { MusicSnapshot, MusicStore, PageTarget, PageView, PodcastView } from './store'
+import type { MusicPageState, MusicSnapshot, MusicStore, PageTarget, PageView, PodcastView } from './store'
 import type { LibraryMode } from './podcasts'
 
 /** The Music plugin id, as the host reports it in `activePluginTab`. */
-export const MUSIC_PLUGIN_ID = 'music'
+export const MUSIC_PLUGIN_ID = 'nausicaa.music'
 
 /** The page state one Music page renders: the global page, or one pinned tab's own. */
 export interface PageNavState {
   pageView: PageView
   pageViewNonce: number
-  canGoBack: boolean
-  canGoForward: boolean
   pageSearch: string
   podcastView: PodcastView
-  podcastCanGoBack: boolean
-  podcastCanGoForward: boolean
 }
 
 /**
@@ -35,11 +31,9 @@ export interface PageNavigator {
   showArtist(nameOrId: string): void
   showHome(): void
   setPageSearch(query: string): void
-  goPageHistory(delta: -1 | 1): void
   showPodcastShow(id: string): void
   showPodcastHome(): void
   showPodcastShows(): void
-  goPodcastHistory(delta: -1 | 1): void
 }
 
 const ID_KINDS = ['playlist', 'artist', 'song', 'show'] as const
@@ -132,12 +126,8 @@ function globalNavigator(store: MusicStore): PageNavigator {
       const next: PageNavState = {
         pageView: snap.pageView,
         pageViewNonce: snap.pageViewNonce,
-        canGoBack: snap.canGoBack,
-        canGoForward: snap.canGoForward,
         pageSearch: snap.pageSearch,
-        podcastView: snap.podcastView,
-        podcastCanGoBack: snap.podcastCanGoBack,
-        podcastCanGoForward: snap.podcastCanGoForward
+        podcastView: snap.podcastView
       }
       if (cached && (Object.keys(next) as (keyof PageNavState)[]).every((key) => Object.is(next[key], cached![key]))) return cached
       cached = next
@@ -148,35 +138,29 @@ function globalNavigator(store: MusicStore): PageNavigator {
     showArtist: (nameOrId) => store.showArtist(nameOrId),
     showHome: () => store.showHome(),
     setPageSearch: (query) => store.setPageSearch(query),
-    goPageHistory: (delta) => (delta < 0 ? store.goPageBack() : store.goPageForward()),
     showPodcastShow: (id) => store.showPodcastShow(id),
     showPodcastHome: () => store.showPodcastHome(),
-    showPodcastShows: () => store.showPodcastShows(),
-    goPodcastHistory: (delta) => store.goPodcastHistory(delta)
+    showPodcastShows: () => store.showPodcastShows()
   }
   globals.set(store, nav)
   return nav
 }
 
-const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b)
-
-/** One pinned tab's page: local history and search, resolved through the store but never stored in it. */
+/** One pinned tab's page: its own view and search, resolved through the store but never stored in it. */
 class PinnedPageNavigator implements PageNavigator {
   private currentLibrary: LibraryMode
   private listeners = new Set<() => void>()
-  private history: PageView[]
-  private index = 0
+  private view: PageView
   private nonce = 0
   private search = ''
-  private podcastHistory: PodcastView[]
-  private podcastIndex = 0
+  private podcastView: PodcastView
   private touched = false
   private pendingSong: string | null = null
   private state: PageNavState
 
   constructor(private store: MusicStore, readonly instanceId: string, private target: PageTarget, private notify: () => void) {
     this.currentLibrary = store.tabLibrary(instanceId) ?? targetLibrary(target)
-    this.podcastHistory = [target.kind === 'show' ? { mode: 'show', id: target.id } : { mode: 'home' }]
+    this.podcastView = target.kind === 'show' ? { mode: 'show', id: target.id } : { mode: 'home' }
     let view: PageView = { mode: 'home' }
     if (target.kind === 'playlist' || target.kind === 'artist') view = { mode: target.kind, id: target.id }
     if (target.kind === 'song') {
@@ -184,7 +168,7 @@ class PinnedPageNavigator implements PageNavigator {
       view = (loading ? null : store.resolveSongView(target.id)) ?? { mode: 'song', id: target.id }
       if (loading) this.pendingSong = target.id
     }
-    this.history = [view]
+    this.view = view
     this.state = this.build()
   }
 
@@ -200,8 +184,7 @@ class PinnedPageNavigator implements PageNavigator {
       const view = this.store.resolveSongView(this.pendingSong)
       this.pendingSong = null
       if (view && !this.touched) {
-        this.history = [view]
-        this.index = 0
+        this.view = view
         this.nonce += 1
         this.state = this.build()
       }
@@ -211,21 +194,21 @@ class PinnedPageNavigator implements PageNavigator {
 
   showPlaylist(id: string): void {
     const view = this.store.resolvePageView({ kind: 'playlist', id })
-    if (view) this.push(view, true)
+    if (view) this.show(view, true)
   }
 
   revealSong(id: string): void {
     const view = this.store.resolvePageView({ kind: 'song', id })
-    if (view) this.push(view, true)
+    if (view) this.show(view, true)
   }
 
   showArtist(nameOrId: string): void {
     const view = this.store.resolvePageView({ kind: 'artist', id: nameOrId })
-    if (view) this.push(view, true)
+    if (view) this.show(view, true)
   }
 
   showHome(): void {
-    this.push({ mode: 'home' }, false)
+    this.show({ mode: 'home' }, false)
   }
 
   setPageSearch(query: string): void {
@@ -233,34 +216,19 @@ class PinnedPageNavigator implements PageNavigator {
     this.changed()
   }
 
-  goPageHistory(delta: -1 | 1): void {
-    const next = this.index + delta
-    if (next < 0 || next >= this.history.length) return
-    this.index = next
-    this.nonce += 1
-    this.changed()
-  }
-
   showPodcastShow(id: string): void {
     if (!this.store.getSnapshot().shows.some((show) => show.id === id)) return
     this.search = ''
-    this.pushPodcast({ mode: 'show', id })
+    this.showPodcast({ mode: 'show', id })
   }
 
   showPodcastHome(): void {
-    this.pushPodcast({ mode: 'home' })
+    this.showPodcast({ mode: 'home' })
   }
 
   showPodcastShows(): void {
     this.search = ''
-    this.pushPodcast({ mode: 'shows' })
-  }
-
-  goPodcastHistory(delta: -1 | 1): void {
-    const next = this.podcastIndex + delta
-    if (next < 0 || next >= this.podcastHistory.length) return
-    this.podcastIndex = next
-    this.changed()
+    this.showPodcast({ mode: 'shows' })
   }
 
   /** The library this tab shows; it starts with its destination's and the sidebar toggle switches it. */
@@ -275,9 +243,9 @@ class PinnedPageNavigator implements PageNavigator {
     this.store.saveTabLibrary(this.instanceId, library === targetLibrary(this.target) ? null : library)
     if (library === 'podcast') {
       this.search = ''
-      this.pushPodcast({ mode: 'home' })
+      this.showPodcast({ mode: 'home' })
     } else {
-      this.push({ mode: 'home' }, true)
+      this.show({ mode: 'home' }, true)
     }
   }
 
@@ -285,41 +253,31 @@ class PinnedPageNavigator implements PageNavigator {
   open(view: PageView | PodcastView): void {
     if (this.library === 'podcast') {
       this.search = ''
-      this.pushPodcast(view as PodcastView)
+      this.showPodcast(view as PodcastView)
     } else {
-      this.push(view as PageView, true)
+      this.show(view as PageView, true)
     }
   }
 
-  /** Apply a captured view (reload resume or a bookmark) to this tab only. */
-  restore(view: PageView, search: string): void {
-    const valid = this.store.validatePageView(view)
-    if (this.touched) {
-      this.push(valid, false)
-    } else {
-      this.history = [valid]
-      this.index = 0
-      this.nonce += 1
-    }
-    this.search = search.slice(0, 500)
+  /** Shows a page for Back, Forward, a restart or a bookmark, in this tab only and without a settings write. */
+  showPage({ library, view, podcast, search }: MusicPageState): void {
+    if (library) this.currentLibrary = library
+    if (library === 'podcast') this.podcastView = podcast
+    else this.view = this.store.validatePageView(view)
+    this.search = search
+    this.nonce += 1
     this.changed()
   }
 
-  private push(view: PageView, clearSearch: boolean): void {
-    if (!same(this.history[this.index], view)) {
-      this.history = [...this.history.slice(0, this.index + 1), view].slice(-20)
-      this.index = this.history.length - 1
-    }
+  private show(view: PageView, clearSearch: boolean): void {
+    this.view = view
     if (clearSearch) this.search = ''
     this.nonce += 1
     this.changed()
   }
 
-  private pushPodcast(view: PodcastView): void {
-    if (!same(this.podcastHistory[this.podcastIndex], view)) {
-      this.podcastHistory = [...this.podcastHistory.slice(0, this.podcastIndex + 1), view].slice(-20)
-      this.podcastIndex = this.podcastHistory.length - 1
-    }
+  private showPodcast(view: PodcastView): void {
+    this.podcastView = view
     this.changed()
   }
 
@@ -333,14 +291,10 @@ class PinnedPageNavigator implements PageNavigator {
 
   private build(): PageNavState {
     return {
-      pageView: this.history[this.index],
+      pageView: this.view,
       pageViewNonce: this.nonce,
-      canGoBack: this.index > 0,
-      canGoForward: this.index < this.history.length - 1,
       pageSearch: this.search,
-      podcastView: this.podcastHistory[this.podcastIndex],
-      podcastCanGoBack: this.podcastIndex > 0,
-      podcastCanGoForward: this.podcastIndex < this.podcastHistory.length - 1
+      podcastView: this.podcastView
     }
   }
 }
@@ -413,6 +367,9 @@ const pageNavigatorContext = (): React.Context<PageNavigator | null> => (navigat
 export const PageNavigatorProvider: React.FC<{ navigator: PageNavigator; children: React.ReactNode }> = ({ navigator, children }) =>
   React.createElement(pageNavigatorContext().Provider, { value: navigator }, children)
 
+/** The navigator of a Music tab: a pinned tab's own, else the store-backed main page. */
+export const tabNavigator = (store: MusicStore, instanceId: string | undefined): PageNavigator => pinnedNavigator(store, instanceId) ?? globalNavigator(store)
+
 /** The page's navigator: the enclosing pinned tab's, else the store-backed main page. */
 export function usePageNavigator(store: MusicStore | null): PageNavigator | null {
   const pinned = React.useContext(pageNavigatorContext())
@@ -422,12 +379,8 @@ export function usePageNavigator(store: MusicStore | null): PageNavigator | null
 const EMPTY_STATE: PageNavState = {
   pageView: { mode: 'home' },
   pageViewNonce: 0,
-  canGoBack: false,
-  canGoForward: false,
   pageSearch: '',
-  podcastView: { mode: 'home' },
-  podcastCanGoBack: false,
-  podcastCanGoForward: false
+  podcastView: { mode: 'home' }
 }
 const noopSubscribe = (): (() => void) => () => {}
 

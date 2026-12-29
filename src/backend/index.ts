@@ -1,8 +1,17 @@
 import { createWorkflowAdapter } from './workflow'
 import type { PluginBackendApi } from '@valley/plugin-sdk'
-import { libraryHandlers } from './library'
+import { bindCommands, commandHandlers, revisionHandlers } from './commands'
 import { MusicPlayback } from './playback'
 import { parsePlaybackAction } from '../playback'
+
+export {
+  commandArtistMerge, commandArtistMergeRevision, commandArtistRead, commandArtistRename, commandArtistRevision,
+  commandArtistUnmerge, commandArtistUnmergeRevision, commandArtistUpdate,
+  commandLibraryList, commandLibraryRescan, commandLibraryRevision,
+  commandPlaybackAction, commandPlaybackRevision, commandPlaybackSnapshot,
+  commandPlaylistCreate, commandPlaylistDelete, commandPlaylistRead, commandPlaylistRevision, commandPlaylistUpdate,
+  commandTrackDelete, commandTrackRead, commandTrackRestore, commandTrackRevision, commandTrackUpdate
+} from './commands'
 
 export function register(api: PluginBackendApi): () => Promise<void> {
   const workflow = createWorkflowAdapter(api)
@@ -17,10 +26,12 @@ export function register(api: PluginBackendApi): () => Promise<void> {
     if (typeof value !== 'string' || !handles.has(value)) throw new Error('Unknown audio handle')
     return value
   }
+  const commands = commandHandlers(playback), revisions = revisionHandlers(playback)
   const off = [
-    ...Object.entries(libraryHandlers()).map(([method, handler]) => workflow.operation(method, handler)),
-    workflow.operation('command.playback.snapshot', (_value, context) => { context.cancellation.throwIfAborted(); return playback.read() }),
-    workflow.operation('command.playback.action', (value, context) => playback.dispatch(parsePlaybackAction(value), context.cancellation, context.api)),
+    bindCommands({ ...commands, ...revisions }),
+    ...Object.entries(commands).map(([method, handler]) => workflow.local(method, handler)),
+    // Valley makes an operation only of the exports commands run; a revision is asked as the operation of its name.
+    ...Object.entries(revisions).map(([method, handler]) => api.rpc.handleOperation(method, handler)),
     api.rpc.handle('playback.snapshot', () => playback.read()),
     api.rpc.handle('playback.action', value => playback.dispatch(parsePlaybackAction(value))),
     api.rpc.handle('audio.open', async (value) => {

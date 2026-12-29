@@ -1,68 +1,48 @@
-import Ajv from 'ajv'
 import { describe, expect, it, vi } from 'vitest'
-import { createMockValleyApi, type MockApiOptions } from '@valley/plugin-testkit'
-import type { PluginBackendApi, PluginBackendOperationContext } from '@valley/plugin-sdk'
-import type { ValleyPluginManifest } from '@valley/plugin-sdk/types'
-import { register } from '../src/backend'
+import type { MockApiOptions } from '@valley/plugin-testkit'
+import type { PluginBackendApi } from '@valley/plugin-sdk'
+import { BACKEND_COMMANDS, command, inputOf, INPUTS, mockHost, startBackend } from './host'
 import { connectPlayback } from './playbackFixture'
-import config from '../config.json'
 
 const track = (id: string) => ({ id, file: `Music/${id}.mp3`, title: id, artist: 'Forest' })
 const asset = (relPath: string) => ({ relPath, title: relPath, kind: 'asset' as const, mtimeMs: 0 })
-const ajv = new Ajv({ strict: false, strictSchema: true, allErrors: true, validateFormats: false, allowUnionTypes: true, ownProperties: true })
-const schemas = new Map(config.runtime.services.flatMap(service => (service.metadata?.commands ?? []).map(command => [command.id, { input: ajv.compile(command.inputSchema), output: ajv.compile(command.outputSchema) }] as const)))
 
 function fixture(options: Partial<MockApiOptions> = {}) {
-  const mock = createMockValleyApi({
-    manifest: { id: 'music', indexState: 'scoped', datasets: config.datasets as unknown as ValleyPluginManifest['datasets'] },
+  const mock = mockHost({
     settings: { musicPath: 'Music' },
-    datasets: { 'music.tracks': ['fern', 'moss', 'canopy'].map(track) },
+    datasets: { 'nausicaa.music/tracks': ['fern', 'moss', 'canopy'].map(track) },
     indexEntries: ['fern', 'moss', 'canopy'].map(id => asset(`Music/${id}.mp3`)),
     ...options
   })
   const playback = connectPlayback(mock.api)
-  const operations = new Map<string, (input: unknown, context: PluginBackendOperationContext) => Promise<unknown>>()
   const metadata = vi.fn(async (_path: string) => ({ title: 'Embedded title', artist: 'Embedded artist', album: 'Embedded album' }))
-  const api = { ...mock.api, pluginId: 'music', media: { readMetadata: metadata }, playback: { createLocalPlayer: async () => playback.player }, files: { release: async () => {} }, rpc: {
-    emit() {}, handle: () => () => {}, handleOperation: (name: string, handler: (input: unknown, context: PluginBackendOperationContext) => Promise<unknown>) => { operations.set(name, handler); return () => operations.delete(name) }
-  } } as unknown as PluginBackendApi
-  const dispose = register(api)
-  const invoke = async (id: string, input: unknown, owner = api, signal = new AbortController().signal) => {
-    const schema = schemas.get(id)!
-    expect(schema.input(input), JSON.stringify(schema.input.errors)).toBe(true)
-    const result = await operations.get(`command.${id}`)!(input, { id: `test-${id}`, api: owner, cancellation: signal } as PluginBackendOperationContext)
-    expect(schema.output(result), `${id}: ${JSON.stringify(schema.output.errors)}`).toBe(true)
-    expect(schema.output({}), id).toBe(false)
-    return result as Record<string, any>
-  }
-  return { ...mock, api, metadata, operations, invoke, dispose }
+  const backend = startBackend(mock.api, { media: { readMetadata: metadata }, playback: { createLocalPlayer: async () => playback.player } })
+  return { ...mock, ...backend, player: playback.player, metadata }
 }
-
-const operationsCall = async (f: ReturnType<typeof fixture>, id: string, input: unknown) => f.operations.get(`command.${id}`)!(input, { id: `raw-${id}`, api: f.api, cancellation: new AbortController().signal } as PluginBackendOperationContext)
 
 describe('backend Music library owner', () => {
   it('removes episode rows of the previous podcast folder when it changes and keeps every other row', async () => {
     const f = fixture({
       settings: { musicPath: 'Music', podcastPath: 'Podcasts' },
-      datasets: { 'music.tracks': [track('fern'), { id: 'ep1', file: 'Podcasts/Show/ep1.mp3', title: 'ep1', artist: '' }, { id: 'nested', file: 'Music/Podcasts/n.mp3', title: 'nested', artist: '' }] },
+      datasets: { 'nausicaa.music/tracks': [track('fern'), { id: 'ep1', file: 'Podcasts/Show/ep1.mp3', title: 'ep1', artist: '' }, { id: 'nested', file: 'Music/Podcasts/n.mp3', title: 'nested', artist: '' }] },
       indexEntries: ['Music/fern.mp3', 'Podcasts/Show/ep1.mp3', 'Music/Podcasts/n.mp3'].map(asset)
     })
     try {
       const first = await f.invoke('library.list', { kind: 'tracks' })
       await f.invoke('library.rescan', { expectedRevision: first.revision })
-      expect(f.datasets.get('music.tracks')?.map(row => row.id).sort()).toEqual(['ep1', 'fern', 'nested'])
+      expect(f.datasets.get('nausicaa.music/tracks')?.map(row => row.id).sort()).toEqual(['ep1', 'fern', 'nested'])
       await f.api.settings.set('podcastPath', '')
       const second = await f.invoke('library.list', { kind: 'tracks' })
       await f.invoke('library.rescan', { expectedRevision: second.revision })
-      expect(f.datasets.get('music.tracks')?.map(row => row.id).sort()).toEqual(['fern', 'nested'])
+      expect(f.datasets.get('nausicaa.music/tracks')?.map(row => row.id).sort()).toEqual(['fern', 'nested'])
     } finally { await f.dispose() }
   })
 
   it('shares artist metadata, rename and merge contracts without losing names, artwork or song membership', async () => {
     const f = fixture({ datasets: {
-      'music.tracks': [{ ...track('fern'), artist: 'Source' }],
-      'music.artists': [{ id: 'source', name: 'Source', image: 'source.png', bio: 'Original biography' }, { id: 'target', name: 'Target', image: 'target.png' }],
-      'music.artist_aliases': [{ artistId: 'source', alias: 'Original name' }, { artistId: 'target', alias: 'Existing alias' }]
+      'nausicaa.music/tracks': [{ ...track('fern'), artist: 'Source' }],
+      'nausicaa.music/artists': [{ id: 'source', name: 'Source', image: 'source.png', bio: 'Original biography' }, { id: 'target', name: 'Target', image: 'target.png' }],
+      'nausicaa.music/artist_aliases': [{ artistId: 'source', alias: 'Original name' }, { artistId: 'target', alias: 'Existing alias' }]
     }, indexEntries: [asset('Music/fern.mp3')] })
     try {
       const source = await f.invoke('artist.read', { id: 'source' })
@@ -79,14 +59,14 @@ describe('backend Music library owner', () => {
       expect(noOp).toEqual({ value: merged.value, revision: merged.revision, aliasesRevision: merged.aliasesRevision })
       const initial = await f.invoke('library.list', { kind: 'tracks' })
       await f.invoke('library.rescan', { expectedRevision: initial.revision })
-      expect(f.datasets.get('music.artists')).toHaveLength(1)
+      expect(f.datasets.get('nausicaa.music/artists')).toHaveLength(1)
     } finally { await f.dispose() }
   })
 
   it('makes concurrent artist merges atomic and rejects stale alias revisions', async () => {
     const f = fixture({ datasets: {
-      'music.artists': [{ id: 'source', name: 'Source' }, { id: 'target', name: 'Target' }],
-      'music.artist_aliases': [{ artistId: 'source', alias: 'Original' }]
+      'nausicaa.music/artists': [{ id: 'source', name: 'Source' }, { id: 'target', name: 'Target' }],
+      'nausicaa.music/artist_aliases': [{ artistId: 'source', alias: 'Original' }]
     } })
     try {
       const source = await f.invoke('artist.read', { id: 'source' }), target = await f.invoke('artist.read', { id: 'target' })
@@ -97,12 +77,12 @@ describe('backend Music library owner', () => {
       const next = await f.invoke('artist.read', { id: 'target' })
       await expect(f.invoke('artist.rename', { id: 'target', name: 'Stale name', expectedRevision: next.revision, expectedAliasesRevision: target.aliasesRevision })).rejects.toMatchObject({ code: 'REVISION_CONFLICT' })
       expect(next.value.aliases).toEqual(['Source', 'Original'])
-      expect(f.datasets.get('music.artists')).toHaveLength(1)
+      expect(f.datasets.get('nausicaa.music/artists')).toHaveLength(1)
     } finally { await f.dispose() }
   })
 
   it('keeps artist mutations bound to the admitted cancellation fence', async () => {
-    const f = fixture({ datasets: { 'music.artists': [{ id: 'source', name: 'Source' }, { id: 'target', name: 'Target' }] } })
+    const f = fixture({ datasets: { 'nausicaa.music/artists': [{ id: 'source', name: 'Source' }, { id: 'target', name: 'Target' }] } })
     const controller = new AbortController()
     let release!: () => void, entered!: () => void
     const waiting = new Promise<void>(resolve => { entered = resolve })
@@ -120,12 +100,12 @@ describe('backend Music library owner', () => {
       controller.abort(new Error('cancelled')); release()
       await rejected
       expect(transaction).toHaveBeenCalledOnce()
-      expect(f.datasets.get('music.artists')).toEqual([{ id: 'source', name: 'Source' }, { id: 'target', name: 'Target' }])
+      expect(f.datasets.get('nausicaa.music/artists')).toEqual([{ id: 'source', name: 'Source' }, { id: 'target', name: 'Target' }])
     } finally { release?.(); await f.dispose() }
   })
 
   it('validates every registered library result and preserves unrelated song metadata', async () => {
-    const f = fixture({ datasets: { 'music.tracks': [{ ...track('fern'), details: { lyrics: 'Keep this verse', genre: 'Folk' } }, track('moss')] } })
+    const f = fixture({ datasets: { 'nausicaa.music/tracks': [{ ...track('fern'), details: { lyrics: 'Keep this verse', genre: 'Folk' } }, track('moss')] } })
     try {
       const page = await f.invoke('library.list', { kind: 'tracks', limit: 1 })
       expect(page.rows).toHaveLength(1)
@@ -161,9 +141,9 @@ describe('backend Music library owner', () => {
 
   it('keeps membership atomic on invalid references and handles positions left by track deletion', async () => {
     const f = fixture({ datasets: {
-      'music.tracks': ['fern', 'moss', 'canopy'].map(track),
-      'music.playlists': [{ id: 'walk', name: 'Walk' }],
-      'music.playlist_tracks': ['fern', 'moss', 'canopy'].map((trackId, position) => ({ playlistId: 'walk', trackId, position }))
+      'nausicaa.music/tracks': ['fern', 'moss', 'canopy'].map(track),
+      'nausicaa.music/playlists': [{ id: 'walk', name: 'Walk' }],
+      'nausicaa.music/playlist_tracks': ['fern', 'moss', 'canopy'].map((trackId, position) => ({ playlistId: 'walk', trackId, position }))
     } })
     try {
       const initial = await f.invoke('playlist.read', { id: 'walk' })
@@ -182,33 +162,33 @@ describe('backend Music library owner', () => {
   })
 
   it('reports unknown tracks, playlists and artists and invalid input as not applied before any write', async () => {
-    const f = fixture({ datasets: { 'music.tracks': ['fern', 'moss'].map(track), 'music.playlists': [{ id: 'walk', name: 'Walk' }] } })
+    const f = fixture({ datasets: { 'nausicaa.music/tracks': ['fern', 'moss'].map(track), 'nausicaa.music/playlists': [{ id: 'walk', name: 'Walk' }] } })
     try {
       const refused = (code: string) => ({ code, outcome: 'not-applied', retryable: false })
       const saved = () => structuredClone([...f.datasets.entries()].filter(([, rows]) => rows.length))
       const before = saved()
-      await expect(operationsCall(f, 'track.update', { id: 'missing', expectedRevision: 0, patch: { title: 'Gone' } })).rejects.toMatchObject(refused('NOT_FOUND'))
-      await expect(operationsCall(f, 'track.update', { id: '../Music/fern.mp3', expectedRevision: 7, patch: { title: 'Gone' } })).rejects.toMatchObject(refused('NOT_FOUND'))
-      await expect(operationsCall(f, 'track.delete', { id: 'missing', expectedRevision: 0 })).rejects.toMatchObject(refused('NOT_FOUND'))
-      await expect(operationsCall(f, 'playlist.delete', { id: 'missing', expectedRevision: 3, expectedMembersRevision: 3 })).rejects.toMatchObject(refused('NOT_FOUND'))
-      await expect(operationsCall(f, 'playlist.update', { id: 'missing', expectedRevision: 0, expectedMembersRevision: 0, patch: { name: 'Gone' } })).rejects.toMatchObject(refused('NOT_FOUND'))
-      await expect(operationsCall(f, 'artist.update', { id: 'missing', expectedRevision: 0, expectedAliasesRevision: 0, patch: { bio: 'Gone' } })).rejects.toMatchObject(refused('NOT_FOUND'))
-      await expect(operationsCall(f, 'track.update', { id: 'fern', expectedRevision: 0, patch: { title: ' ' } })).rejects.toMatchObject(refused('INVALID_INPUT'))
-      await expect(operationsCall(f, 'track.update', { id: 'fern', expectedRevision: -1, patch: {} })).rejects.toMatchObject(refused('INVALID_INPUT'))
+      await expect(f.run('track.update', { id: 'missing', expectedRevision: 0, patch: { title: 'Gone' } })).rejects.toMatchObject(refused('NOT_FOUND'))
+      await expect(f.run('track.update', { id: '../Music/fern.mp3', expectedRevision: 7, patch: { title: 'Gone' } })).rejects.toMatchObject(refused('NOT_FOUND'))
+      await expect(f.run('track.delete', { id: 'missing', expectedRevision: 0 })).rejects.toMatchObject(refused('NOT_FOUND'))
+      await expect(f.run('playlist.delete', { id: 'missing', expectedRevision: 3, expectedMembersRevision: 3 })).rejects.toMatchObject(refused('NOT_FOUND'))
+      await expect(f.run('playlist.update', { id: 'missing', expectedRevision: 0, expectedMembersRevision: 0, patch: { name: 'Gone' } })).rejects.toMatchObject(refused('NOT_FOUND'))
+      await expect(f.run('artist.update', { id: 'missing', expectedRevision: 0, expectedAliasesRevision: 0, patch: { bio: 'Gone' } })).rejects.toMatchObject(refused('NOT_FOUND'))
+      await expect(f.run('track.update', { id: 'fern', expectedRevision: 0, patch: { title: ' ' } })).rejects.toMatchObject(refused('INVALID_INPUT'))
+      await expect(f.run('track.update', { id: 'fern', expectedRevision: -1, patch: {} })).rejects.toMatchObject(refused('INVALID_INPUT'))
       const walk = await f.invoke('playlist.read', { id: 'walk' })
-      await expect(operationsCall(f, 'playlist.create', { id: 'walk', name: 'Again', expectedRevision: walk.revision, expectedMembersRevision: walk.membersRevision })).rejects.toMatchObject(refused('ALREADY_EXISTS'))
-      await expect(operationsCall(f, 'playback.action', { type: 'start', ids: ['missing'], index: 0 })).rejects.toMatchObject(refused('NOT_FOUND'))
-      await expect(operationsCall(f, 'playback.action', { type: 'start', ids: ['../../etc/passwd'], index: 0 })).rejects.toMatchObject(refused('NOT_FOUND'))
-      await expect(operationsCall(f, 'playback.action', { type: 'add', ids: ['fern', 'missing'], where: 'end' })).rejects.toMatchObject(refused('NOT_FOUND'))
-      await expect(operationsCall(f, 'playback.action', { type: 'seek', value: -1 })).rejects.toMatchObject(refused('INVALID_INPUT'))
+      await expect(f.run('playlist.create', { id: 'walk', name: 'Again', expectedRevision: walk.revision, expectedMembersRevision: walk.membersRevision })).rejects.toMatchObject(refused('ALREADY_EXISTS'))
+      await expect(f.run('playback.start', { ids: ['missing'], index: 0 })).rejects.toMatchObject(refused('NOT_FOUND'))
+      await expect(f.run('playback.start', { ids: ['../../etc/passwd'], index: 0 })).rejects.toMatchObject(refused('NOT_FOUND'))
+      await expect(f.run('playback.add', { ids: ['fern', 'missing'], where: 'end' })).rejects.toMatchObject(refused('NOT_FOUND'))
+      await expect(f.run('playback.seek', { value: -1 })).rejects.toMatchObject(refused('INVALID_INPUT'))
       expect(saved()).toEqual(before)
-      expect((await operationsCall(f, 'playback.snapshot', {}) as { queue: unknown[] }).queue).toEqual([])
+      expect((await f.run('playback.snapshot', {}) as { queue: unknown[] }).queue).toEqual([])
     } finally { await f.dispose() }
   })
 
   it('restores a deleted track with its original identity and refuses an occupied id or file as not applied', async () => {
     const full = { id: 'moss', file: 'Music/moss.mp3', title: 'Moss', artist: 'Forest', artists: null, album: null, duration: 12.5, favorite: true, addedAt: '2024-02-03T04:05:06.000Z', details: { genre: 'Ambient äöü', edited: true } }
-    const f = fixture({ datasets: { 'music.tracks': [track('fern'), full], 'music.playlists': [{ id: 'walk', name: 'Walk' }], 'music.playlist_tracks': [{ playlistId: 'walk', trackId: 'fern', position: 0 }, { playlistId: 'walk', trackId: 'moss', position: 1 }] } })
+    const f = fixture({ datasets: { 'nausicaa.music/tracks': [track('fern'), full], 'nausicaa.music/playlists': [{ id: 'walk', name: 'Walk' }], 'nausicaa.music/playlist_tracks': [{ playlistId: 'walk', trackId: 'fern', position: 0 }, { playlistId: 'walk', trackId: 'moss', position: 1 }] } })
     try {
       const before = await f.invoke('track.read', { id: 'moss' })
       await f.invoke('track.delete', { id: 'moss', expectedRevision: before.revision })
@@ -223,24 +203,24 @@ describe('backend Music library owner', () => {
       const restored = await f.invoke('track.restore', { value: full, expectedRevision: current.revision })
       expect(restored.value).toEqual(full)
       expect(await f.invoke('track.read', { id: 'moss' })).toEqual({ value: full, revision: restored.revision })
-      expect(f.datasets.get('music.tracks')?.find(row => row.id === 'moss')).toEqual(full)
+      expect(f.datasets.get('nausicaa.music/tracks')?.find(row => row.id === 'moss')).toEqual(full)
       await expect(f.invoke('track.restore', { value: { ...full, file: 'Music/elsewhere.mp3' }, expectedRevision: restored.revision })).rejects.toMatchObject({ code: 'TRACK_EXISTS', outcome: 'not-applied' })
       const walk = await f.invoke('playlist.read', { id: 'walk' })
       expect(walk.value.songIds).toEqual(['fern'])
       await f.invoke('playlist.update', { id: 'walk', expectedRevision: walk.revision, expectedMembersRevision: walk.membersRevision, patch: { songIds: ['fern', 'moss'] } })
-      expect(f.datasets.get('music.playlist_tracks')).toEqual([{ playlistId: 'walk', trackId: 'fern', position: 0 }, { playlistId: 'walk', trackId: 'moss', position: 1 }])
-      for (const value of [{ ...full, addedAt: undefined }, { ...full, duration: -1 }, { ...full, file: '../outside.mp3' }]) await expect(operationsCall(f, 'track.restore', { value, expectedRevision: restored.revision })).rejects.toThrow()
+      expect(f.datasets.get('nausicaa.music/playlist_tracks')).toEqual([{ playlistId: 'walk', trackId: 'fern', position: 0 }, { playlistId: 'walk', trackId: 'moss', position: 1 }])
+      for (const value of [{ ...full, addedAt: undefined }, { ...full, duration: -1 }, { ...full, file: '../outside.mp3' }]) await expect(f.run('track.restore', { value, expectedRevision: restored.revision })).rejects.toThrow()
     } finally { await f.dispose() }
   })
 
   it('undoes an artist merge exactly and refuses as not applied when the source exists or the target changed', async () => {
     const f = fixture({ datasets: {
-      'music.artists': [{ id: 'source', name: 'Source', image: 'source.png', bio: 'Source biography' }, { id: 'target', name: 'Target', image: 'target.png', bio: null }],
-      'music.artist_aliases': [{ artistId: 'source', alias: 'Original name' }, { artistId: 'target', alias: 'Existing alias' }]
+      'nausicaa.music/artists': [{ id: 'source', name: 'Source', image: 'source.png', bio: 'Source biography' }, { id: 'target', name: 'Target', image: 'target.png', bio: null }],
+      'nausicaa.music/artist_aliases': [{ artistId: 'source', alias: 'Original name' }, { artistId: 'target', alias: 'Existing alias' }]
     }, indexEntries: [] })
     const sorted = (rows?: Array<Record<string, unknown>>) => [...(rows ?? [])].sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))
     try {
-      const artists = sorted(f.datasets.get('music.artists')), aliases = sorted(f.datasets.get('music.artist_aliases'))
+      const artists = sorted(f.datasets.get('nausicaa.music/artists')), aliases = sorted(f.datasets.get('nausicaa.music/artist_aliases'))
       const source = await f.invoke('artist.read', { id: 'source' }), target = await f.invoke('artist.read', { id: 'target' })
       const merged = await f.invoke('artist.merge', { sourceId: 'source', targetId: 'target', expectedSourceRevision: source.revision, expectedTargetRevision: target.revision, expectedAliasesRevision: target.aliasesRevision })
       const gone = await f.invoke('artist.read', { id: 'source' })
@@ -251,21 +231,21 @@ describe('backend Music library owner', () => {
       expect(restored).toMatchObject({ source: source.value, target: target.value })
       expect((await f.invoke('artist.read', { id: 'source' })).value).toEqual(source.value)
       expect((await f.invoke('artist.read', { id: 'target' })).value).toEqual(target.value)
-      expect(sorted(f.datasets.get('music.artists'))).toEqual(artists)
-      expect(sorted(f.datasets.get('music.artist_aliases'))).toEqual(aliases)
+      expect(sorted(f.datasets.get('nausicaa.music/artists'))).toEqual(artists)
+      expect(sorted(f.datasets.get('nausicaa.music/artist_aliases'))).toEqual(aliases)
       const again = await f.invoke('artist.read', { id: 'source' }), current = await f.invoke('artist.read', { id: 'target' })
       await expect(f.invoke('artist.unmerge', { ...input, expectedSourceRevision: again.revision, expectedTargetRevision: current.revision, expectedAliasesRevision: current.aliasesRevision })).rejects.toMatchObject({ code: 'ARTIST_EXISTS', outcome: 'not-applied' })
-      await expect(operationsCall(f, 'artist.unmerge', { ...input, target: source.value })).rejects.toThrow()
+      await expect(f.run('artist.unmerge', { ...input, target: source.value })).rejects.toThrow()
     } finally { await f.dispose() }
   })
 
   it('reads embedded metadata while preserving edits, moved media, playlists and history on rescan', async () => {
     const manual = { ...track('fern'), title: 'My title', details: { lyrics: 'My lyrics', edited: true } }
     const f = fixture({ datasets: {
-      'music.tracks': [manual, { ...track('moss'), file: 'Music/moved.mp3' }, track('lost')],
-      'music.playlists': [{ id: 'walk', name: 'Walk' }],
-      'music.playlist_tracks': [{ playlistId: 'walk', trackId: 'fern', position: 0 }],
-      'music.play_events': [{ id: 'played', songId: 'fern', playedAt: '2026-09-29T10:00:00.000Z' }]
+      'nausicaa.music/tracks': [manual, { ...track('moss'), file: 'Music/moved.mp3' }, track('lost')],
+      'nausicaa.music/playlists': [{ id: 'walk', name: 'Walk' }],
+      'nausicaa.music/playlist_tracks': [{ playlistId: 'walk', trackId: 'fern', position: 0 }],
+      'nausicaa.music/play_events': [{ id: 'played', songId: 'fern', playedAt: '2026-09-29T10:00:00.000Z' }]
     }, indexEntries: ['Music/fern.mp3', 'Music/Archive/moved.mp3', 'Archive/lost.mp3', 'Music/new.mp3'].map(asset) })
     try {
       const initial = await f.invoke('library.list', { kind: 'tracks' })
@@ -274,14 +254,14 @@ describe('backend Music library owner', () => {
       expect((await f.invoke('track.read', { id: 'fern' })).value).toEqual(manual)
       expect((await f.invoke('track.read', { id: 'moss' })).value.file).toBe('Music/Archive/moved.mp3')
       expect(f.metadata.mock.calls).toEqual([['Music/new.mp3']])
-      expect(f.datasets.get('music.tracks')).toEqual(expect.arrayContaining([expect.objectContaining({ file: 'Music/new.mp3', title: 'Embedded title', artist: 'Embedded artist', album: 'Embedded album' })]))
+      expect(f.datasets.get('nausicaa.music/tracks')).toEqual(expect.arrayContaining([expect.objectContaining({ file: 'Music/new.mp3', title: 'Embedded title', artist: 'Embedded artist', album: 'Embedded album' })]))
       expect((await f.invoke('playlist.read', { id: 'walk' })).value.songIds).toEqual(['fern'])
-      expect(f.datasets.get('music.play_events')).toEqual([{ id: 'played', songId: 'fern', playedAt: '2026-09-29T10:00:00.000Z' }])
+      expect(f.datasets.get('nausicaa.music/play_events')).toEqual([{ id: 'played', songId: 'fern', playedAt: '2026-09-29T10:00:00.000Z' }])
     } finally { await f.dispose() }
   })
 
   it('adds a file whose tags cannot be read under its file name and still adds the rest', async () => {
-    const f = fixture({ datasets: { 'music.tracks': [] }, indexEntries: ['Music/slow_talk--host.mkv', 'Music/new.mp3'].map(asset) })
+    const f = fixture({ datasets: { 'nausicaa.music/tracks': [] }, indexEntries: ['Music/slow_talk--host.mkv', 'Music/new.mp3'].map(asset) })
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     f.metadata.mockImplementation(async (path: string) => {
       if (path.endsWith('.mkv')) throw new Error('Plugin UI request timed out')
@@ -290,7 +270,7 @@ describe('backend Music library owner', () => {
     try {
       const initial = await f.invoke('library.list', { kind: 'tracks' })
       expect(await f.invoke('library.rescan', { expectedRevision: initial.revision })).toMatchObject({ added: 2 })
-      expect(f.datasets.get('music.tracks')).toEqual(expect.arrayContaining([
+      expect(f.datasets.get('nausicaa.music/tracks')).toEqual(expect.arrayContaining([
         expect.objectContaining({ file: 'Music/slow_talk--host.mkv', title: 'Slow Talk' }),
         expect.objectContaining({ file: 'Music/new.mp3', title: 'Embedded title' })
       ]))
@@ -300,7 +280,7 @@ describe('backend Music library owner', () => {
 
   it('reads a tag-less track once and leaves rows that did not change alone', async () => {
     const song = { ...track('Fern'), title: 'Fern', artist: '', addedAt: '2026-01-01T00:00:00.000Z' }
-    const f = fixture({ datasets: { 'music.tracks': [song] }, indexEntries: [asset('Music/Fern.mp3')] })
+    const f = fixture({ datasets: { 'nausicaa.music/tracks': [song] }, indexEntries: [asset('Music/Fern.mp3')] })
     f.metadata.mockImplementation(async () => ({ title: null, artist: null, album: null }) as unknown as Awaited<ReturnType<typeof f.metadata>>)
     try {
       const first = await f.invoke('library.list', { kind: 'tracks' })
@@ -311,7 +291,7 @@ describe('backend Music library owner', () => {
   })
 
   it('uses the admitted owner and cancels before committing metadata gathered asynchronously', async () => {
-    const f = fixture(), other = fixture({ datasets: { 'music.tracks': [track('other')] }, indexEntries: [asset('Music/other.mp3'), asset('Music/new.mp3')] })
+    const f = fixture(), other = fixture({ datasets: { 'nausicaa.music/tracks': [track('other')] }, indexEntries: [asset('Music/other.mp3'), asset('Music/new.mp3')] })
     const controller = new AbortController()
     let release!: () => void
     const entered = new Promise<void>(resolve => {
@@ -326,9 +306,79 @@ describe('backend Music library owner', () => {
       controller.abort(new Error('cancelled'))
       release()
       await rejected
-      expect(other.datasets.get('music.tracks')).toEqual([track('other')])
-      expect(f.datasets.get('music.tracks')).toEqual(['fern', 'moss', 'canopy'].map(track))
+      expect(other.datasets.get('nausicaa.music/tracks')).toEqual([track('other')])
+      expect(f.datasets.get('nausicaa.music/tracks')).toEqual(['fern', 'moss', 'canopy'].map(track))
       expect(f.metadata).not.toHaveBeenCalled()
     } finally { release?.(); await f.dispose(); await other.dispose() }
+  })
+})
+
+describe('what an approval of a backend command is tied to', () => {
+  const changing = BACKEND_COMMANDS.filter(({ sideEffect }) => sideEffect !== 'read')
+  const library = () => fixture({ datasets: {
+    'nausicaa.music/tracks': ['fern', 'moss', 'canopy'].map(track),
+    'nausicaa.music/playlists': [{ id: 'walk', name: 'Walk' }, { id: 'rest', name: 'Rest' }],
+    'nausicaa.music/playlist_tracks': [{ playlistId: 'walk', trackId: 'fern', position: 0 }],
+    'nausicaa.music/artists': ['source', 'target', 'other'].map(id => ({ id, name: id })),
+    'nausicaa.music/artist_aliases': [{ artistId: 'source', alias: 'Original' }]
+  } })
+
+  it('answers every changing command with what it would act on, and changes nothing', async () => {
+    expect(changing).toHaveLength(29)
+    const f = library()
+    try {
+      await f.run('playback.start', { ids: ['fern', 'moss'], index: 0 })
+      const before = structuredClone([...f.datasets]), playing = await f.run('playback.snapshot', {})
+      for (const { id } of changing) {
+        expect(inputOf(id)(INPUTS[id] ?? {}), `${id}: ${JSON.stringify(inputOf(id).errors)}`).toBe(true)
+        const said = await f.revision(id, INPUTS[id] ?? {})
+        expect(said, id).not.toBeNull()
+        expect(JSON.stringify(said).length, id).toBeLessThanOrEqual(8192)
+        expect(await f.revision(id, INPUTS[id] ?? {}), id).toEqual(said)
+      }
+      expect([...f.datasets]).toEqual(before)
+      expect(await f.run('playback.snapshot', {})).toMatchObject({ current: (playing as { current: object }).current, playing: true })
+    } finally { await f.dispose() }
+  })
+
+  it('names exactly the revisions a library command asks for, so an approved run is the one that was shown', async () => {
+    const f = library()
+    try {
+      for (const { id } of changing) {
+        const required = (command(id) as { revisionRequirements?: { argument: string }[] }).revisionRequirements ?? []
+        if (required.length < 2) continue
+        const said = await f.revision(id, INPUTS[id])
+        expect(Object.keys(said as object).sort(), id).toEqual(required.map(({ argument }) => argument).sort())
+      }
+      const shown = await f.revision('playlist.update', { id: 'walk' }) as object
+      await f.invoke('playlist.update', { id: 'walk', ...shown, patch: { name: 'Long walk' } })
+      await expect(f.run('playlist.update', { id: 'walk', ...shown, patch: { name: 'Late' } })).rejects.toMatchObject({ code: 'REVISION_CONFLICT' })
+      await f.invoke('track.delete', { id: 'moss', expectedRevision: await f.revision('track.delete', { id: 'moss' }) })
+      await f.invoke('artist.merge', { sourceId: 'source', targetId: 'target', ...await f.revision('artist.merge', { sourceId: 'source', targetId: 'target' }) as object })
+      await f.invoke('library.rescan', { expectedRevision: await f.revision('library.rescan', {}) })
+    } finally { await f.dispose() }
+  })
+
+  it('changes with the song and the queue a playback command acts on, and not with the clock', async () => {
+    const f = library()
+    try {
+      await f.run('playback.start', { ids: ['fern', 'moss'], index: 0 })
+      const of = async () => Object.fromEntries(await Promise.all(['next', 'clear', 'seek', 'pause', 'volume'].map(async type => [type, await f.revision(`playback.${type}`, { value: 1 })] as const)))
+      const first = await of()
+      await f.run('playback.seek', { value: 42 })
+      expect(await of()).toEqual(first)
+      await f.run('playback.add', { ids: ['canopy'], where: 'end' })
+      const longer = await of()
+      expect(longer).toMatchObject({ seek: first.seek, pause: first.pause, volume: first.volume })
+      expect(longer.next).not.toEqual(first.next)
+      expect(longer.clear).not.toEqual(first.clear)
+      await f.run('playback.pause', {})
+      await f.run('playback.volume', { value: 0.3 })
+      const quiet = await of()
+      expect(quiet.pause).not.toEqual(longer.pause)
+      expect(quiet.volume).toEqual({ volume: 0.3 })
+      await f.run('playback.next', {})
+      expect((await of()).seek).not.toEqual(first.seek)
+    } finally { await f.dispose() }
   })
 })

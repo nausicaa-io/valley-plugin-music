@@ -1,8 +1,10 @@
 {
-  "apiVersion": 5,
-  "id": "music",
+  "apiVersion": 6,
+  "id": "nausicaa.music",
+  "publisher": "nausicaa",
+  "replaces": ["music"],
   "name": "Music & Podcasts",
-  "version": "3.1.14",
+  "version": "4.0.0",
   "description": "Music library and player with workspace-aware browser, panel, and player views that never roll back live playlists, queues, or playback.",
   "author": [
     "nausicaa"
@@ -12,6 +14,6 @@
   ],
   "license": "MIT",
   "minAppVersion": "1.0.0",
-  "isDesktopOnly": true,
-  "enabled": true
+  "enabled": true,
+  "sdk": "^9.3.0"
 }

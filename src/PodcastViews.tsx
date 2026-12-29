@@ -1,6 +1,5 @@
 import { React, api } from './runtime'
 import type { FC, ReactNode } from 'react'
-import type { MainWorkspaceViewProps } from '@valley/plugin-sdk'
 import { assetUrlForRelPath } from '@valley/plugin-sdk/fileTypes'
 import { useMusic, useMusicCover, useMusicStore } from './hooks'
 import { useSongMenu } from './SongMenu'
@@ -11,7 +10,6 @@ import type { MusicSnapshot } from './store'
 import type { Track } from './types'
 import { uiText } from './localization'
 import { Section } from './Panel'
-import { PageHeader } from './PageHeader'
 import { navigateOrOpenTab, onMiddleClick, usePageNavState, usePageNavigator } from './pageNavigator'
 import { AlertTriangle, Clock, FolderOpen, ListMusic, Pause, Play, Podcast, Search, Settings, X } from './icons'
 
@@ -397,24 +395,13 @@ const ShowDetail: FC<{ show: PodcastShow; onMenu: (e: React.MouseEvent, track: T
 }
 
 /** Main workspace page while the library is in podcast mode. */
-export const PodcastPage: FC<MainWorkspaceViewProps> = ({ navigation }) => {
+export const PodcastPage: FC = () => {
   const { store, snap } = useMusic(false)
   const nav = usePageNavigator(store)
   const navState = usePageNavState(nav)
   const { openSongMenu, songEditor } = useSongMenu()
   const showIndex = useShowIndex(snap.shows)
   const scrollRef = React.useRef<HTMLDivElement>(null)
-
-  React.useEffect(() => {
-    if (!nav) return
-    navigation.setController({
-      canGoBack: navState.podcastCanGoBack,
-      canGoForward: navState.podcastCanGoForward,
-      goBack: () => nav.goPodcastHistory(-1),
-      goForward: () => nav.goPodcastHistory(1)
-    })
-    return () => navigation.setController(null)
-  }, [navigation, navState.podcastCanGoBack, navState.podcastCanGoForward, nav])
 
   // Only a different podcast page starts at the top; a reload or playback never moves the page.
   const podcastPage = JSON.stringify(navState.podcastView)
@@ -428,8 +415,6 @@ export const PodcastPage: FC<MainWorkspaceViewProps> = ({ navigation }) => {
   const q = query.trim().toLowerCase()
   const view = navState.podcastView
   const show = view.mode === 'show' ? snap.shows.find(item => item.id === view.id) ?? null : null
-  const header = show ? show.name : view.mode === 'shows' ? uiText('music.podcast.shows') : uiText('music.podcast.tabTitle')
-  const goHome = (event: React.MouseEvent): void => navigateOrOpenTab(event, store, { kind: 'podcasts' }, () => { nav.setPageSearch(''); nav.showPodcastHome() })
   const results = q ? snap.episodes.filter(episode => episode.title.toLowerCase().includes(q) || (showIndex.get(episode.id)?.name ?? '').toLowerCase().includes(q)) : null
   const resume = continueListening(snap)
   const latest = [...snap.episodes].sort((a, b) => (b.addedAt ?? '').localeCompare(a.addedAt ?? '')).slice(0, 30)
@@ -516,17 +501,6 @@ export const PodcastPage: FC<MainWorkspaceViewProps> = ({ navigation }) => {
   return (
     <div ref={scrollRef} className="music-page hidescrollbar">
       {songEditor}
-      <div className="music-page-header">
-        <PageHeader
-          title={header}
-          icon={<Podcast />}
-          homeLabel={uiText('music.podcast.home')}
-          onHome={goHome}
-          query={query}
-          onQuery={(value) => nav.setPageSearch(value)}
-          placeholder={uiText('music.podcast.searchPage')}
-        />
-      </div>
       {body}
     </div>
   )

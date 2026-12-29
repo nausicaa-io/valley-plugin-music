@@ -23,9 +23,9 @@
  * Cards are live (play/pause via the real engine) and click through to the
  * Music page. The card re-renders in place: playing or liking never rebuilds it.
  */
-import codeBlockExamples from './codeBlockExamples.json'
 import { React, api } from './runtime'
 import type { FC, ReactNode } from 'react'
+import type { PluginCodeBlockViewProps } from '@valley/plugin-sdk'
 import { assetUrlForRelPath } from '@valley/plugin-sdk/fileTypes'
 import { fenceInt, parseFenceParams } from '@valley/plugin-sdk/fenceParams'
 import { useMusic, useMusicCover } from './hooks'
@@ -661,15 +661,10 @@ export const MusicFence: FC<{ code: string }> = ({ code }) => {
   return snap.episodes.some((e) => e.id === resume.id) ? episodeCard(resume) : songCard(resume)
 }
 
-/** Register the ```music``` fence; returns the unregister fn. */
-export function registerMusicFence(): () => void {
-  const off = api.markdown.registerCodeBlockRenderer('music', (code, el) => {
-    ensureStyles()
-    el.classList.add('music-fence')
-    return api.ui.renderReact(el, <MusicFence code={code} />)
-  }, { examples: codeBlockExamples.music })
-  return () => {
-    off()
-    document.getElementById(STYLE_ID)?.remove()
-  }
+/** The ```music``` code block (`ui.codeBlocks`). */
+export const FenceView: FC<PluginCodeBlockViewProps> = ({ code }) => {
+  React.useLayoutEffect(ensureStyles, [])
+  return <div className="music-fence"><MusicFence code={code} /></div>
 }
+
+export const removeFenceStyles = (): void => { document.getElementById(STYLE_ID)?.remove() }

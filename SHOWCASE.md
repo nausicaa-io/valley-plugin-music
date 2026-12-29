@@ -37,7 +37,7 @@ A `music` code block puts a song, playlist, artist, podcast or episode into a no
 ## Your data
 
 - **Offline.** Music has no network access. It plays files from your realm and never looks up covers, lyrics or podcast feeds online.
-- **Stored in your realm.** The library, playlists, artist pictures and biographies, edits and listening history are kept in `.valley/plugins/data/music/`; podcast positions in `podcast-progress.json` there. Your media files are never changed, also not when you edit a song.
+- **Stored in your realm.** The library, playlists, artist pictures and biographies, edits and listening history are kept in `.valley/plugins/data/nausicaa.music/`; podcast positions in `podcast-progress.json` there. Your media files are never changed, also not when you edit a song.
 - **Only two folders.** Music reads only the Music folder and the Podcast folder you choose. Files can be arranged freely inside them.
 
 [repository]: https://github.com/nausicaa-io/valley-plugin-music

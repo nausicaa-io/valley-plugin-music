@@ -13,7 +13,7 @@ export type ArtistRevisions = { revision: number; aliasesRevision: number }
 const inFolder = (file: string, folder: string): boolean => Boolean(folder) && file.startsWith(`${folder}/`)
 const SCAN_STATE = 'library-scan.json'
 
-const tracks = 'music.tracks', playlists = 'music.playlists', members = 'music.playlist_tracks', artists = 'music.artists', aliases = 'music.artist_aliases'
+const tracks = 'tracks', playlists = 'playlists', members = 'playlist_tracks', artists = 'artists', aliases = 'artist_aliases'
 const record = (value: unknown): DatasetRecord => value as DatasetRecord
 export const refusal = (code: string, message: string): Error => Object.assign(new Error(message), { code, outcome: 'not-applied' as const, retryable: false })
 export const conflict = (revision: number): never => { throw Object.assign(new Error('Music data changed; read it again before editing'), { code: 'REVISION_CONFLICT', status: 409, currentRevision: revision, outcome: 'not-applied' }) }
@@ -39,7 +39,7 @@ export class MusicLibrary {
 
   async list(kind: 'tracks' | 'playlists' | 'artists', cursor?: string, limit = 100) {
     if (!['tracks', 'playlists', 'artists'].includes(kind) || !Number.isInteger(limit) || limit < 1 || limit > 500) throw refusal('INVALID_INPUT', 'Invalid library page')
-    return this.api.data.dataset(`music.${kind}`).query({ cursor, limit, includeRevisions: true })
+    return this.api.data.dataset(kind).query({ cursor, limit, includeRevisions: true })
   }
 
   async readTrack(id: string): Promise<DatasetReadResult<Track | null>> {

@@ -43,8 +43,6 @@ const EMPTY: MusicSnapshot = {
   coverVersion: 0,
   pageView: { mode: 'home' },
   pageViewNonce: 0,
-  canGoBack: false,
-  canGoForward: false,
   pageSearch: '',
   leftPanelSearch: '',
   leftPanelSections: { songs: false, favorites: false, playlists: true, artists: true },
@@ -56,12 +54,16 @@ const EMPTY: MusicSnapshot = {
   panelLibraryMode: 'music',
   libraryLock: null,
   podcastView: { mode: 'home' },
-  podcastCanGoBack: false,
-  podcastCanGoForward: false,
   episodeProgress: {}, episodeMoments: {}, podcastRate: 1, playerCompact: false, coverCrops: {}
 }
 
 const noopSubscribe = (): (() => void) => () => {}
+
+const CLOCK_KEYS: ReadonlySet<string> = new Set<keyof MusicSnapshot>(['currentTime', 'duration', 'volume', 'buffering', 'playbackRevision', 'playbackRate', 'playbackSampledAt', 'playbackSampleAge'])
+
+/** Whether two snapshots differ only in what a playing track moves all the time. */
+export const sameButClock = (a: MusicSnapshot, b: MusicSnapshot): boolean =>
+  (Object.keys(b) as (keyof MusicSnapshot)[]).every(key => CLOCK_KEYS.has(key) || Object.is(a[key], b[key]))
 
 /** Subscribe a view to the session runtime store (live across hot reloads). */
 export function useMusic(observeClock = true): { store: MusicStore | null; snap: MusicSnapshot } {
@@ -69,8 +71,7 @@ export function useMusic(observeClock = true): { store: MusicStore | null; snap:
   const previous = React.useRef<MusicSnapshot>(EMPTY)
   const read = React.useCallback(() => {
     const next = store?.getSnapshot() ?? EMPTY
-    if (!observeClock && (Object.keys(next) as (keyof MusicSnapshot)[]).every(key =>
-      key === 'currentTime' || key === 'duration' || key === 'volume' || key === 'buffering' || key === 'playbackRevision' || key === 'playbackRate' || key === 'playbackSampledAt' || key === 'playbackSampleAge' || Object.is(next[key], previous.current[key]))) return previous.current
+    if (!observeClock && sameButClock(previous.current, next)) return previous.current
     previous.current = next
     return next
   }, [store, observeClock])

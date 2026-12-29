@@ -278,31 +278,6 @@ const CSS = `
 /* ---- The Music page (main workspace) ---------------------------------- */
 .music-page { display:flex; flex-direction:column; height:100%; min-height:0; overflow-y:auto;
   background:var(--surface-color-alt); }
-.music-page-header { position:sticky; top:0; z-index:5; flex:none; background:var(--surface-color-alt); }
-.music-breadcrumbs { position:relative; display:flex; align-items:center; justify-content:space-between; gap:var(--space-1);
-  height:var(--app-bar-height); box-sizing:border-box; border-bottom:var(--chrome-border-width) solid var(--border-light); flex:0 0 auto;
-  padding:0 var(--space-button) 0 var(--space-row); font-size:0.8125rem; color:var(--text-secondary); user-select:none; container-type:inline-size; }
-.music-page-title { position:absolute; left:50%; transform:translateX(-50%); display:flex; align-items:center; justify-content:center; gap:7px; margin:0;
-  width:max-content; max-width:max(0px, calc(100% - 2 * (var(--plugin-navigation-offset, 60px) + var(--space-button, 8px) + var(--shell-control-toolbar)))); min-width:0;
-  font:inherit; font-size:0.8125rem; font-weight:600; color:var(--title-color); }
-.music-page-title-icon { display:grid; place-items:center; flex:none; color:var(--text-tertiary); font-size:14px; }
-.music-page-title-text { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.music-breadcrumbs button { border:none; background:transparent; color:inherit; font:inherit; cursor:pointer;
-  padding:var(--space-compact) var(--space-snug); border-radius:var(--radius-sm); white-space:nowrap; flex:0 1 auto; overflow:hidden; text-overflow:ellipsis; }
-.music-breadcrumbs button:hover { background:var(--hover-bg); color:var(--title-color); }
-.music-breadcrumbs .music-header-btn { position:absolute; top:50%; right:calc(var(--plugin-actions-offset, 36px) + var(--space-button, 8px) + 2px);
-  transform:translateY(-50%); display:flex; align-items:center; justify-content:center;
-  width:var(--shell-control-toolbar); height:var(--shell-control-toolbar); padding:0; border:none;
-  border-radius:var(--shell-control-radius); background:transparent; color:var(--text-secondary); cursor:pointer; }
-.music-breadcrumbs .music-header-btn:hover { background:var(--hover-bg); color:var(--title-color); }
-.music-breadcrumbs .music-header-btn svg { width:15px; height:15px; }
-.music-breadcrumbs .music-header-btn.music-header-home { left:calc(var(--plugin-navigation-offset, 60px) + var(--space-button, 8px)); right:auto; }
-.music-breadcrumbs .music-header-search, .music-breadcrumbs .music-header-search:is(:hover, :focus-within) { position:absolute; top:50%; transform:translateY(-50%);
-  left:calc(var(--plugin-navigation-offset, 60px) + var(--space-button, 8px) + var(--shell-control-toolbar) + var(--space-1, 4px));
-  right:calc(var(--plugin-actions-offset, 36px) + var(--space-button, 8px) + 2px);
-  width:auto; height:var(--search-field-height); box-sizing:border-box; border:none; border-radius:0; outline:none; background:transparent; box-shadow:none; }
-.music-breadcrumbs .music-header-search button { padding:0; flex:0 0 auto; }
-.music-breadcrumbs .music-header-search button:hover { background:transparent; }
 @keyframes music-spin { to { transform:rotate(360deg); } }
 
 .music-page-body { display:flex; flex-direction:column; gap:26px; padding:18px 22px 40px; }
@@ -603,7 +578,7 @@ const CSS = `
 .music-song-editor button:disabled { opacity:.5; cursor:default; }
 .music-song-editor [role=alert] { color:var(--text-error,var(--tint-red-text)); }
 .music-now-playing { display:flex; align-items:center; gap:6px; min-width:0; max-width:240px; height:calc(var(--footer-control-height,24px) - 2px); padding:0 1px; border:0; border-radius:2px; background:none; color:var(--text-color); font:inherit; font-size:calc(1em - 1px); cursor:pointer; }
-.music-now-playing:focus-visible, .music-video-mode button:focus-visible, .music-breadcrumbs button:focus-visible { outline:2px solid var(--accent-color); outline-offset:-2px; }
+.music-now-playing:focus-visible, .music-video-mode button:focus-visible { outline:2px solid var(--accent-color); outline-offset:-2px; }
 .music-now-playing img { flex:none; width:18px; height:18px; object-fit:cover; border-radius:3px; }
 .music-now-playing span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .music-video-mode { display:inline-flex; justify-content:center; height:var(--search-field-height); box-sizing:border-box; padding:2px; border-radius:999px; background:var(--container-color-light); }

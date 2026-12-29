@@ -39,12 +39,12 @@ import { MediaMetadata, MetadataCancelled } from './mediaMetadata'
 import { createFolderIndex, type FolderIndex } from './folderIndex'
 import { MOMENT_LABEL_LIMIT, MOMENT_LIMIT, isEpisode, podcastShows, readMoments, readPodcastRate, readProgress, resumePosition, type EpisodeMoment, type EpisodeProgress, type LibraryMode, type PodcastShow } from './podcasts'
 
-const TRACKS_DATASET = 'music.tracks'
-const PLAYLISTS_DATASET = 'music.playlists'
-const PLAYLIST_TRACKS_DATASET = 'music.playlist_tracks'
-const ARTISTS_DATASET = 'music.artists'
-const ARTIST_ALIASES_DATASET = 'music.artist_aliases'
-const PLAY_EVENTS_DATASET = 'music.play_events'
+const TRACKS_DATASET = 'tracks'
+const PLAYLISTS_DATASET = 'playlists'
+const PLAYLIST_TRACKS_DATASET = 'playlist_tracks'
+const ARTISTS_DATASET = 'artists'
+const ARTIST_ALIASES_DATASET = 'artist_aliases'
+const PLAY_EVENTS_DATASET = 'play_events'
 const ARTIST_WRITE_BATCH = 1000
 // Up to this many changed tracks are read by key; more reread the whole dataset.
 const TRACK_KEY_READS = 200
@@ -147,10 +147,30 @@ export type PageTarget =
   | { kind: 'podcasts' }
   | { kind: 'playlist' | 'artist' | 'song' | 'show'; id: string }
 
+/** What a Music page shows, as a step of Back and Forward, a bookmark and a link keep it: its library and that library's page. */
 export interface MusicLinkState extends Record<string, unknown> {
   v: 1
+  library: LibraryMode
   view: PageView
-  searchQuery: string
+  podcast?: PodcastView
+}
+
+/** A page's state without the song it scrolled to: the playlist stays one page, whichever of its songs was revealed. */
+export function pageStateOf(library: LibraryMode, pageView: PageView, podcastView: PodcastView): MusicLinkState {
+  if (library === 'podcast') return { v: 1, library, view: { mode: 'home' }, podcast: { ...podcastView } }
+  return { v: 1, library, view: pageView.mode === 'home' ? { mode: 'home' } : { mode: pageView.mode, id: pageView.id } }
+}
+
+/** A page read from saved state. State saved before 4.0.0 names no library and carries the search text. */
+export interface MusicPageState { library: LibraryMode | null; view: PageView; podcast: PodcastView; search: string }
+
+export function readPageState(value: unknown): MusicPageState | null {
+  const state = value && typeof value === 'object' ? value as Record<string, unknown> : {}
+  const view = narrowPageView(state.view), { library, searchQuery } = state
+  if (state.v !== 1 || !view) return null
+  if (library !== undefined && library !== 'music' && library !== 'podcast') return null
+  if (searchQuery !== undefined && (typeof searchQuery !== 'string' || searchQuery.length > 500)) return null
+  return { library: library ?? (view.mode === 'home' ? null : 'music'), view, podcast: narrowPodcastView(state.podcast), search: searchQuery ?? '' }
 }
 
 export type MusicPanelSection = 'songs' | 'favorites' | 'playlists' | 'artists'
@@ -218,8 +238,6 @@ export interface MusicSnapshot {
   /** Bumped on every navigation — even to the same target — so the page can
    *  re-run the imperative "scroll to + flash this song" reveal. */
   pageViewNonce: number
-  canGoBack: boolean
-  canGoForward: boolean
   pageSearch: string
   leftPanelSearch: string
   leftPanelSections: Record<MusicPanelSection, boolean>
@@ -233,8 +251,6 @@ export interface MusicSnapshot {
   /** The only library shown when just Music or just Podcasts is switched on; null shows both. */
   libraryLock: LibraryMode | null
   podcastView: PodcastView
-  podcastCanGoBack: boolean
-  podcastCanGoForward: boolean
   /** Saved listening position per episode id. */
   episodeProgress: Record<string, EpisodeProgress>
   /** Listener-marked key moments per episode id, ordered by time. */
@@ -276,8 +292,6 @@ export class MusicStore {
   private focusedPlaylistId: string | null = null
   private pageView: PageView = { mode: 'home' }
   private pageViewNonce = 0
-  private pageHistory: PageView[] = [{ mode: 'home' }]
-  private pageHistoryIndex = 0
   private pageSearch = ''
   private leftPanelSearch = ''
   private leftPanelSections = { ...DEFAULT_LEFT_SECTIONS }
@@ -299,6 +313,8 @@ export class MusicStore {
   private observedMusicPath: string
   private observedPodcastPath: string
   private libraryModeOverride: LibraryMode | null = null
+  /** Back or Forward changed the library without saving it; the next choice of a library saves again. */
+  private libraryModeUnsaved = false
   /** The library of the focused pinned Music tab; null while the main Music tab is focused. */
   private activeTabLibrary: LibraryMode | null = null
   private offActiveTab: () => void
@@ -306,8 +322,6 @@ export class MusicStore {
   private observedLibraryMode: LibraryMode
   private observedLibraryLock: LibraryMode | null = null
   private podcastView: PodcastView = { mode: 'home' }
-  private podcastHistory: PodcastView[] = [{ mode: 'home' }]
-  private podcastHistoryIndex = 0
   private split: { tracks: Track[]; podcastPath: string; music: Track[]; episodes: Track[] } | null = null
   private showCache: { episodes: Track[]; entries: unknown; shows: PodcastShow[] } | null = null
   private derived = new Map<string, { inputs: readonly unknown[]; value: unknown }>()
@@ -459,10 +473,12 @@ export class MusicStore {
 
   /** Backend writes (rescan, playlist.update, track.delete...) land in the datasets; follow them. */
   private reloadOnDatasetChange(part: LibraryPart, event: DatasetChangeEvent): void {
+    // Valley names a changed dataset in full (`nausicaa.music/tracks`).
+    const dataset = event.dataset.slice(event.dataset.lastIndexOf('/') + 1)
     // A load that already read this dataset at or after the change has its rows.
-    if (this.disposed || (this.loadedRevisions.get(event.dataset) ?? -1) >= event.revision) return
+    if (this.disposed || (this.loadedRevisions.get(dataset) ?? -1) >= event.revision) return
     // A recorded play adds rows whose ids sort after every saved one: read just those rows.
-    const plays = part === 'history' && event.dataset === PLAY_EVENTS_DATASET && (event.reason === 'insert' || event.reason === 'upsert') && event.keys?.length
+    const plays = part === 'history' && dataset === PLAY_EVENTS_DATASET && (event.reason === 'insert' || event.reason === 'upsert') && event.keys?.length
       ? event.keys.map(key => key.id) : []
     if (plays.length && plays.every(id => typeof id === 'string' && id > this.lastPlayId) && this.libraryLoaded && !this.libraryError) {
       for (const id of plays) this.pendingPlays.add(id as string)
@@ -471,7 +487,7 @@ export class MusicStore {
       return
     }
     // Changed tracks named by key are read alone; their order in the list stays the dataset's.
-    const tracks = part === 'tracks' && event.dataset === TRACKS_DATASET && event.reason !== 'migration' && event.keys?.length ? event.keys.map(key => key.id) : []
+    const tracks = part === 'tracks' && dataset === TRACKS_DATASET && event.reason !== 'migration' && event.keys?.length ? event.keys.map(key => key.id) : []
     if (tracks.length && tracks.every(id => typeof id === 'string') && this.libraryLoaded && !this.libraryError) {
       void this.reloadTracks(tracks as string[], event.revision).catch(() => {})
       return
@@ -613,8 +629,6 @@ export class MusicStore {
     return {
       pageView: this.pageView,
       pageViewNonce: this.pageViewNonce,
-      canGoBack: this.pageHistoryIndex > 0,
-      canGoForward: this.pageHistoryIndex < this.pageHistory.length - 1,
       pageSearch: this.pageSearch,
       leftPanelSearch: this.leftPanelSearch,
       leftPanelSections: this.leftPanelSections,
@@ -625,9 +639,7 @@ export class MusicStore {
       libraryMode: this.libraryMode(),
       panelLibraryMode: this.libraryLock() ?? this.activeTabLibrary ?? this.libraryMode(),
       libraryLock: this.libraryLock(),
-      podcastView: this.podcastView,
-      podcastCanGoBack: this.podcastHistoryIndex > 0,
-      podcastCanGoForward: this.podcastHistoryIndex < this.podcastHistory.length - 1
+      podcastView: this.podcastView
     }
   }
 
@@ -1003,10 +1015,11 @@ export class MusicStore {
     if (lock && mode !== lock) return
     const followedTab = this.activeTabLibrary !== null
     this.activeTabLibrary = null
-    if (mode === this.libraryMode()) {
+    if (mode === this.libraryMode() && !this.libraryModeUnsaved) {
       if (followedTab) this.emitView()
       return
     }
+    this.libraryModeUnsaved = false
     this.libraryModeOverride = mode
     this.observedLibraryMode = mode
     this.emitView()
@@ -1116,11 +1129,8 @@ export class MusicStore {
       const navRecord = navRecs[0] && typeof navRecs[0] === 'object' ? navRecs[0] as Record<string, unknown> : null
       this.pageSearch = typeof navRecord?.searchQuery === 'string' ? navRecord.searchQuery.slice(0, 500) : ''
       this.podcastView = narrowPodcastView(navRecord?.podcast)
-      this.podcastHistory = [this.podcastView]
       if (restored.mode !== 'home') {
         this.pageView = restored
-        this.pageHistory = [restored]
-        this.pageHistoryIndex = 0
         if (restored.mode === 'playlist') this.focusedPlaylistId = restored.id
         this.emit()
       }
@@ -1521,16 +1531,13 @@ export class MusicStore {
 
   private navigate(view: PageView, openTab: boolean): void {
     if (openTab && this.openInFocusedTab('music', view)) return
-    if (openTab) this.setLibraryMode('music')
-    const current = this.pageHistory[this.pageHistoryIndex]
-    if (JSON.stringify(current) !== JSON.stringify(view)) {
-      const base = this.pageHistory.slice(0, this.pageHistoryIndex + 1)
-      this.pageHistory = [...base, view].slice(-20)
-      this.pageHistoryIndex = this.pageHistory.length - 1
-    }
+    // The view first: switching the library reports the page, and the old one would be a step of Back.
     this.pageView = view
     this.pageViewNonce += 1
-    if (openTab) this.api.workspace.openMainTab()
+    if (openTab) {
+      this.setLibraryMode('music')
+      this.api.workspace.openMainTab()
+    }
     this.emitView()
     this.emitViewState()
     this.persistNav()
@@ -1582,9 +1589,7 @@ export class MusicStore {
 
   captureMainWorkspaceView = (): ReturnType<WorkspaceViewStateProvider['capture']> => ({
     view: { ...this.pageView },
-    search: this.pageSearch,
-    history: this.pageHistory.map((view) => ({ ...view })),
-    historyIndex: this.pageHistoryIndex
+    search: this.pageSearch
   })
 
   restoreMainWorkspaceView = (raw: unknown): void => {
@@ -1596,19 +1601,7 @@ export class MusicStore {
       this.pendingWorkspaceMainState = raw
       return
     }
-    const history = Array.isArray(state.history)
-      ? state.history.map(narrowPageView).filter((entry): entry is PageView => entry !== null).slice(-20)
-      : []
-    const validatedHistory = (history.length > 0 ? history : [view]).map((entry) => this.validatePageView(entry))
-    const requestedIndex = typeof state.historyIndex === 'number' && Number.isFinite(state.historyIndex)
-      ? Math.trunc(state.historyIndex)
-      : validatedHistory.length - 1
-    this.pageHistory = validatedHistory
-    this.pageHistoryIndex = Math.min(Math.max(requestedIndex, 0), validatedHistory.length - 1)
     this.pageView = this.validatePageView(view)
-    if (JSON.stringify(this.pageHistory[this.pageHistoryIndex]) !== JSON.stringify(this.pageView)) {
-      this.pageHistory[this.pageHistoryIndex] = this.pageView
-    }
     this.pageSearch = state.search.slice(0, 500)
     this.focusedPlaylistId = this.pageView.mode === 'playlist' ? this.pageView.id : this.focusedPlaylistId
     this.pageViewNonce += 1
@@ -1695,11 +1688,35 @@ export class MusicStore {
   }
 
   buildLinkState(): MusicLinkState {
-    return { v: 1, view: { ...this.pageView }, searchQuery: this.pageSearch }
+    return pageStateOf(this.libraryMode(), this.pageView, this.podcastView)
+  }
+
+  /** Whether the page's playlist, artist, song or show still exists and its library is switched on. */
+  hasPage({ library, view, podcast }: MusicPageState): boolean {
+    const lock = this.libraryLock()
+    if (library && lock && library !== lock) return false
+    if (library === 'podcast') return podcast.mode !== 'show' || this.snapshot.shows.some(show => show.id === podcast.id)
+    return this.validatePageView(view).mode === view.mode
+  }
+
+  /** Shows a page for Back, Forward and a restart: no tab opens and no setting is written. */
+  showPage({ library, view, podcast, search }: MusicPageState): void {
+    if (library === 'podcast') this.podcastView = podcast
+    else this.pageView = this.validatePageView(view)
+    if (this.pageView.mode === 'playlist') this.focusedPlaylistId = this.pageView.id
+    if (library && library !== this.libraryMode()) {
+      this.libraryModeOverride = library
+      this.observedLibraryMode = library
+      this.libraryModeUnsaved = this.api.settings.get().libraryMode !== library
+    }
+    this.pageSearch = search
+    this.pageViewNonce += 1
+    this.emitView()
+    this.emitViewState()
   }
 
   applyLinkState(state: Record<string, unknown>): boolean {
-    if (state.v !== 1 || !narrowPageView(state.view) || typeof state.searchQuery !== 'string' || state.searchQuery.length > 500) return false
+    if (!readPageState(state)) return false
     if (this.loading || !this.navLoaded) {
       this.pendingLinkState = state
       return true
@@ -1708,10 +1725,11 @@ export class MusicStore {
   }
 
   private applyReadyLinkState(state: Record<string, unknown>): boolean {
-    const view = narrowPageView(state.view)
-    if (!view || typeof state.searchQuery !== 'string' || state.searchQuery.length > 500) return false
-    this.pageSearch = state.searchQuery
-    this.navigate(this.validatePageView(view), false)
+    const page = readPageState(state)
+    if (!page) return false
+    this.showPage(page)
+    this.setLibraryMode(this.libraryMode())
+    this.navRevision += 1
     this.flushNav()
     return true
   }
@@ -1790,13 +1808,11 @@ export class MusicStore {
 
   private navigatePodcast(view: PodcastView, openTab: boolean): void {
     if (openTab && this.openInFocusedTab('podcast', view)) return
-    if (openTab) this.setLibraryMode('podcast')
-    if (JSON.stringify(this.podcastHistory[this.podcastHistoryIndex]) !== JSON.stringify(view)) {
-      this.podcastHistory = [...this.podcastHistory.slice(0, this.podcastHistoryIndex + 1), view].slice(-20)
-      this.podcastHistoryIndex = this.podcastHistory.length - 1
-    }
     this.podcastView = view
-    if (openTab) this.api.workspace.openMainTab()
+    if (openTab) {
+      this.setLibraryMode('podcast')
+      this.api.workspace.openMainTab()
+    }
     this.emitView()
     this.persistNav()
   }
@@ -1818,37 +1834,9 @@ export class MusicStore {
     this.navigatePodcast({ mode: 'show', id }, true)
   }
 
-  goPodcastHistory(delta: -1 | 1): void {
-    const nextIndex = this.podcastHistoryIndex + delta
-    if (nextIndex < 0 || nextIndex >= this.podcastHistory.length) return
-    this.podcastHistoryIndex = nextIndex
-    this.podcastView = this.podcastHistory[nextIndex]
-    this.emitView()
-    this.persistNav()
-  }
-
-  /** Return the page to its home view (used by the page's own Home/Back). */
+  /** Return the page to its home view (the header's Home button). */
   showHome(): void {
     this.navigate({ mode: 'home' }, false)
-  }
-
-  goPageBack(): void {
-    this.goPageHistory(-1)
-  }
-
-  goPageForward(): void {
-    this.goPageHistory(1)
-  }
-
-  private goPageHistory(delta: -1 | 1): void {
-    const nextIndex = this.pageHistoryIndex + delta
-    if (nextIndex < 0 || nextIndex >= this.pageHistory.length) return
-    this.pageHistoryIndex = nextIndex
-    this.pageView = this.pageHistory[nextIndex]
-    this.pageViewNonce += 1
-    this.emitView()
-    this.emitViewState()
-    this.persistNav()
   }
 
   /** The data an artist page renders: the entity, its songs and total play count. */

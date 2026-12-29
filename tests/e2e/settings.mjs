@@ -14,7 +14,7 @@ export async function verify(context) {
   }
   const liveRealm = await evaluate(`(async () => (await window.valley.getRealm())?.path ?? null)()`, true)
   if (typeof liveRealm !== 'string' || (path.resolve(liveRealm) !== path.resolve(realm) && path.resolve(liveRealm) !== realmRoot)) throw new Error('This workflow refuses to drive a different live realm')
-  const musicSettingsFile = path.join(realm, '.valley', 'plugins', 'data', 'music', 'config.json')
+  const musicSettingsFile = path.join(realm, '.valley', 'plugins', 'data', 'nausicaa.music', 'config.json')
   try {
     await waitFor(
       () => evaluate(`[...document.querySelectorAll('.settings-nav-item-label > span:not(.settings-nav-issues)')]
@@ -84,7 +84,7 @@ export async function verify(context) {
   )
   const songs = await waitFor(
     async () => {
-      const rows = await readDatasetRows(evaluate, 'music.tracks')
+      const rows = await readDatasetRows(evaluate, 'nausicaa.music/tracks')
       return rows.some((row) => row.file === 'Media/tiny.wav') ? rows : null
     },
     'Music WAV scan'
@@ -97,7 +97,7 @@ export async function verify(context) {
     'Music page information popover'
   )
   const musicInfo = await evaluate(`document.querySelector('.settings-page-info-card')?.textContent ?? ''`)
-  if (!musicInfo.includes('Music library and player') || !musicInfo.includes('data/music/config.json')) {
+  if (!musicInfo.includes('Music library and player') || !musicInfo.includes('data/nausicaa.music/config.json')) {
     throw new Error(`Music page information is incomplete: ${musicInfo}`)
   }
   await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`)

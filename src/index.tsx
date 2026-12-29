@@ -5,31 +5,50 @@
  * `api.playback`, so the footer mini player, volume slider and OS media keys
  * keep working with zero music-specific code in the host.
  *
- * Three views: `music.panel` (left_sidebar), `music.player` (right_sidebar) and
- * `music.page` (main_workspace — the Spotify-style page with playlists, covers,
- * recently played, most listened, search and folder rescan).
+ * config.json names the exports of this module: the views (`PanelView` in the
+ * left sidebar, `PlayerView` in the right one, `PageView` in the main workspace,
+ * `NowPlayingView` in the footer, Settings, the code block and the Properties
+ * segment) and the handlers of the view commands.
  */
-import type { ValleyPluginApi, ValleyPluginModule } from '@valley/plugin-sdk'
-import {
-  AGENT_TOOL_PROVIDER_V1,
-  PLUGIN_METADATA_V1,
-  WORKSPACE_VIEW_STATE_V1
-} from '@valley/plugin-sdk'
+import type { PluginPageViewProps, PluginPanelViewProps, ValleyPluginApi, ValleyPluginModule } from '@valley/plugin-sdk'
+import { PLUGIN_METADATA_V1, WORKSPACE_VIEW_STATE_V1 } from '@valley/plugin-sdk'
 import { musicMetadataProvider } from './metadata'
 import { initRuntime } from './runtime'
 import { injectStyles } from './styles'
 import { createStore, disposeStore } from './store'
-import { registerMusicCommands } from './commands'
-import { NowPlaying, registerMusicSurfaces } from './surfaces'
-import { registerMusicFence } from './fence'
+import { NowPlaying, registerMusicSurfaces, usePublished } from './surfaces'
+import { removeFenceStyles } from './fence'
 import { Panel } from './Panel'
 import { Player } from './Player'
 import { Page } from './Page'
-import { Settings } from './Settings'
 import { initLocalization } from './localization'
-import { musicAgentTools } from './agentTools'
 import { installCreditsKernel } from './artists'
 import { loadCreditsKernel } from './credits'
+
+export * from './commands'
+export { PropertiesView, propertiesUpdateCommand, propertiesUpdatePreview, propertiesUpdateRevision } from './surfaces'
+export { FenceView } from './fence'
+export { Settings as SettingsView } from './Settings'
+
+export function PanelView({ surfaceId }: PluginPanelViewProps) {
+  usePublished('left_sidebar', surfaceId)
+  return <Panel />
+}
+
+export function PlayerView({ surfaceId }: PluginPanelViewProps) {
+  usePublished('right_sidebar', surfaceId)
+  return <Player />
+}
+
+export function PageView({ surfaceId, instanceId }: PluginPageViewProps) {
+  usePublished('main_workspace', surfaceId, instanceId)
+  return <Page instanceId={instanceId} />
+}
+
+export function NowPlayingView({ surfaceId }: PluginPanelViewProps) {
+  usePublished('footer', surfaceId)
+  return <NowPlaying />
+}
 
 export function register(api: ValleyPluginApi): () => Promise<void> {
   initLocalization(api)
@@ -49,17 +68,7 @@ export function register(api: ValleyPluginApi): () => Promise<void> {
   const offOwnLink = api.workspace.onOpenOwnLink((state) => {
     store.applyLinkState(state)
   })
-
-  api.registerView('music.panel', Panel)
-  api.registerView('music.player', Player)
-  api.registerView('music.page', Page)
-  api.registerView('music.settings', Settings)
-  api.registerView('music.nowPlaying', NowPlaying)
-
-  const offCommands = registerMusicCommands(api)
   const offSurfaces = registerMusicSurfaces(api, store)
-  const offAgentTools = api.interop.services.provide(AGENT_TOOL_PROVIDER_V1, musicAgentTools(api))
-  const offFence = registerMusicFence()
 
   // Music owns no file extension, so the manifest alone cannot say what it is
   // doing. Read from the live snapshot at render time.
@@ -97,10 +106,8 @@ export function register(api: ValleyPluginApi): () => Promise<void> {
     offOwnLink()
     offWorkspaceViews.forEach((off) => off())
     offMetadata()
-    offCommands()
     offSurfaces()
-    offAgentTools()
-    offFence()
+    removeFenceStyles()
     disposeStyles()
     return disposeStore(api, store)
   }

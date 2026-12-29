@@ -50,13 +50,13 @@ export function libraryHandlers(): Record<string, (input: unknown, context: Plug
     return work(library, input, context)
   }
   return {
-    'command.library.list': run(async (library, value) => {
+    commandLibraryList: run(async (library, value) => {
       const input = object(value, ['kind', 'cursor', 'limit'])
       if (!['tracks', 'playlists', 'artists'].includes(String(input.kind))) throw refusal('INVALID_INPUT', 'Unknown library collection')
       return library.list(input.kind as 'tracks' | 'playlists' | 'artists', input.cursor === undefined ? undefined : text(input.cursor, 4096), input.limit === undefined ? 100 : revision(input.limit))
     }),
-    'command.track.read': run((library, value) => { const input = object(value, ['id']); return library.readTrack(text(input.id, 256)) }),
-    'command.track.update': run((library, value) => {
+    commandTrackRead: run((library, value) => { const input = object(value, ['id']); return library.readTrack(text(input.id, 256)) }),
+    commandTrackUpdate: run((library, value) => {
       const input = object(value, ['id', 'expectedRevision', 'patch']), patch = object(input.patch, ['title', 'artist', 'album', 'details', 'favorite'])
       for (const [key, value] of Object.entries(patch)) {
         if (key === 'details') details(value)
@@ -65,16 +65,16 @@ export function libraryHandlers(): Record<string, (input: unknown, context: Plug
       }
       return library.updateTrack(text(input.id, 256), patch, revision(input.expectedRevision))
     }),
-    'command.track.delete': run((library, value) => { const input = object(value, ['id', 'expectedRevision']); return library.deleteTrack(text(input.id, 256), revision(input.expectedRevision)) }),
-    'command.track.restore': run((library, value) => { const input = object(value, ['value', 'expectedRevision']); return library.restoreTrack(trackValue(input.value), revision(input.expectedRevision)) }),
-    'command.playlist.read': run((library, value) => { const input = object(value, ['id']); return library.readPlaylist(text(input.id, 256)) }),
-    'command.playlist.create': run(async (library, value) => {
+    commandTrackDelete: run((library, value) => { const input = object(value, ['id', 'expectedRevision']); return library.deleteTrack(text(input.id, 256), revision(input.expectedRevision)) }),
+    commandTrackRestore: run((library, value) => { const input = object(value, ['value', 'expectedRevision']); return library.restoreTrack(trackValue(input.value), revision(input.expectedRevision)) }),
+    commandPlaylistRead: run((library, value) => { const input = object(value, ['id']); return library.readPlaylist(text(input.id, 256)) }),
+    commandPlaylistCreate: run(async (library, value) => {
       const input = object(value, ['id', 'name', 'cover', 'songIds', 'expectedRevision', 'expectedMembersRevision']), id = text(input.id, 256)
       const observed = await library.readPlaylist(id)
       if (observed.value) throw refusal('ALREADY_EXISTS', 'Playlist already exists')
       return library.writePlaylist({ id, name: text(input.name, 4096), songIds: input.songIds === undefined ? [] : ids(input.songIds), ...(input.cover === undefined ? {} : { cover: text(input.cover, 4096, true) }) }, expected(input))
     }),
-    'command.playlist.update': run(async (library, value) => {
+    commandPlaylistUpdate: run(async (library, value) => {
       const input = object(value, ['id', 'expectedRevision', 'expectedMembersRevision', 'patch']), id = text(input.id, 256), patch = object(input.patch, ['name', 'cover', 'songIds'])
       const observed = await library.readPlaylist(id)
       if (!observed.value) throw refusal('NOT_FOUND', 'Playlist no longer exists')
@@ -85,25 +85,25 @@ export function libraryHandlers(): Record<string, (input: unknown, context: Plug
       if (patch.songIds !== undefined) next.songIds = ids(patch.songIds)
       return library.writePlaylist(next, expected(input))
     }),
-    'command.playlist.delete': run((library, value) => { const input = object(value, ['id', 'expectedRevision', 'expectedMembersRevision']); return library.deletePlaylist(text(input.id, 256), expected(input)) }),
-    'command.artist.read': run((library, value) => { const input = object(value, ['id']); return library.readArtist(text(input.id, 256)) }),
-    'command.artist.update': run((library, value) => {
+    commandPlaylistDelete: run((library, value) => { const input = object(value, ['id', 'expectedRevision', 'expectedMembersRevision']); return library.deletePlaylist(text(input.id, 256), expected(input)) }),
+    commandArtistRead: run((library, value) => { const input = object(value, ['id']); return library.readArtist(text(input.id, 256)) }),
+    commandArtistUpdate: run((library, value) => {
       const input = object(value, ['id', 'expectedRevision', 'expectedAliasesRevision', 'patch']), patch = object(input.patch, ['name', 'image', 'bio'])
       for (const [key, value] of Object.entries(patch)) { if (value === null && key !== 'name') continue; text(value, key === 'bio' ? 200000 : 4096, key !== 'name') }
       return library.updateArtist(text(input.id, 256), patch, { revision: revision(input.expectedRevision), aliasesRevision: revision(input.expectedAliasesRevision) })
     }),
-    'command.artist.rename': run((library, value) => {
+    commandArtistRename: run((library, value) => {
       const input = object(value, ['id', 'expectedRevision', 'expectedAliasesRevision', 'name'])
       return library.updateArtist(text(input.id, 256), { name: text(input.name, 4096) }, { revision: revision(input.expectedRevision), aliasesRevision: revision(input.expectedAliasesRevision) })
     }),
-    'command.artist.merge': run((library, value) => {
+    commandArtistMerge: run((library, value) => {
       const input = object(value, ['sourceId', 'targetId', 'expectedSourceRevision', 'expectedTargetRevision', 'expectedAliasesRevision'])
       return library.mergeArtists(text(input.sourceId, 256), text(input.targetId, 256), { sourceRevision: revision(input.expectedSourceRevision), targetRevision: revision(input.expectedTargetRevision), aliasesRevision: revision(input.expectedAliasesRevision) })
     }),
-    'command.artist.unmerge': run((library, value) => {
+    commandArtistUnmerge: run((library, value) => {
       const input = object(value, ['source', 'target', 'expectedSourceRevision', 'expectedTargetRevision', 'expectedAliasesRevision'])
       return library.unmergeArtists(artistValue(input.source), artistValue(input.target), { sourceRevision: revision(input.expectedSourceRevision), targetRevision: revision(input.expectedTargetRevision), aliasesRevision: revision(input.expectedAliasesRevision) })
     }),
-    'command.library.rescan': run((library, value, context) => { const input = object(value, ['expectedRevision']); return library.rescan(revision(input.expectedRevision), context.cancellation) })
+    commandLibraryRescan: run((library, value, context) => { const input = object(value, ['expectedRevision']); return library.rescan(revision(input.expectedRevision), context.cancellation) })
   }
 }

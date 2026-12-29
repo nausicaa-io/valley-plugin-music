@@ -14,13 +14,16 @@ Music & Podcasts is a music and podcast library and player with page, sidebar, p
 
 ### Playback
 
+- The local player's id and every descriptor's `sourceId` stay `music`, although the plugin is `nausicaa.music` (29 Dec): Valley finds the playback positions of earlier versions by them (`tests/savedPositions.test.ts`).
+- Every command that changes something names a revision, the backend ones through `revisionHandlers` (`src/backend/commands.ts`): the current song and Up Next, never the clock (29 Dec).
 - Previous stays enabled on the first song and restarts it.
 - Playback scrubbers follow the pointer locally and coalesce seeks: at most one in flight, the last value always sent.
 - Now-playing artwork (Player and footer) loads eagerly and never waits on lazy visibility; list rows stay lazy, and visibility observers read the newest entry of a delivery.
 
 ### Page
 
-- One 38px header row: host back/forward with a Home icon right beside them, the centred page icon and title, and a search button beside the host menu. No breadcrumb or path (11 Nov); the title names the open page (Music, Podcasts, playlist, artist, show, song). Search replaces the title as a borderless, transparent field spanning from the Home icon to the host menu; never a second Home/Search row.
+- The bar above the page is Valley's (29 Dec): Music only reports it (`pageHeader` in `src/surfaces.tsx`), with Home as the leading button, the page's icon and title, and the search field. No breadcrumb or path (11 Nov); the title names the open page (Music, Podcasts, playlist, artist, show, song). Never a second Home/Search row in the page.
+- Back and Forward are Valley's (29 Dec): Music keeps no history of its own. A page is a place (`pagePlace`), `showPlace` opens no tab and writes no setting, and a revealed song or the search text is never part of a place. State saved before 4.0.0 (without a library, with search text) still opens.
 - Cards use square covers with 6px corners and a quiet title/subtitle pair below, no card shadow. Recently played and Continue listening are one horizontally scrolling shelf.
 - Every page list (songs, Most listened, artist, playlist and podcast episodes) uses compact rows: 1px list gap and 4px row corners.
 

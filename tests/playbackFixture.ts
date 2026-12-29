@@ -11,7 +11,7 @@ export function connectPlayback(api: ValleyPluginApi) {
   const events = new Set<(payload: unknown) => void>()
   let snapshot: Snapshot | null = {
     target: { realmGeneration: 1, sessionId: 'music-session', sessionGeneration: 1, sourceGeneration: 0 },
-    descriptor: { key: 'music', providerId: 'music', sourceId: 'music', kind: 'audio', path: '', title: '', artists: [], feat: [] },
+    descriptor: { key: 'music', providerId: 'nausicaa.music', sourceId: 'music', kind: 'audio', path: '', title: '', artists: [], feat: [] },
     revision: 0, primary: false, effectiveGain: 1, sampleAgeMs: 0,
     capabilities: { seek: true, rate: true, next: true, previous: true },
     state: { status: 'stopped', positionSeconds: 0, durationSeconds: null, volume: 0.8, muted: false, rate: 1 }
@@ -44,7 +44,7 @@ export function connectPlayback(api: ValleyPluginApi) {
     unload: vi.fn(async () => {
       snapshot = {
         target: { realmGeneration: 1, sessionId: 'music-session', sessionGeneration: 1, sourceGeneration: ++sourceGeneration },
-        descriptor: { key: 'music:music', providerId: 'music', sourceId: 'music', kind: 'audio', path: '', title: '', artists: [], feat: [] },
+        descriptor: { key: 'music:music', providerId: 'nausicaa.music', sourceId: 'music', kind: 'audio', path: '', title: '', artists: [], feat: [] },
         revision: sourceGeneration, primary: false, effectiveGain: 1, sampleAgeMs: 0,
         capabilities: { seek: true, rate: true, next: true, previous: true },
         state: { status: 'stopped', positionSeconds: 0, durationSeconds: null, volume: snapshot?.state.volume ?? 0.8, muted: false, rate: 1 }

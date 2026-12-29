@@ -1,19 +1,16 @@
 import Ajv from 'ajv'
-import { register } from '../src/backend'
 import { describe, expect, it, vi } from 'vitest'
-import { createMockValleyApi } from '@valley/plugin-testkit'
-import type { DatasetRecord, PluginBackendApi, PluginBackendOperationContext } from '@valley/plugin-sdk'
-import type { ValleyPluginManifest } from '@valley/plugin-sdk/types'
+import type { DatasetRecord, PluginBackendApi } from '@valley/plugin-sdk'
+import { mockHost, startBackend } from './host'
 import { connectPlayback } from './playbackFixture'
 import { parsePlaybackAction, playbackPosition } from '../src/playback'
 import config from '../config.json'
 
 function fixture(queue: Array<{ position: number; songId: string }> = [], rescanned: DatasetRecord[] = []) {
-  const mock = createMockValleyApi({
-    manifest: { id: 'music', datasets: config.datasets as unknown as ValleyPluginManifest['datasets'] },
+  const mock = mockHost({
     datasets: {
-      'music.tracks': [...['fern', 'moss', 'canopy'].map(id => ({ id, file: `Music/${id}.mp4`, title: id, artist: 'Forest' })), ...rescanned],
-      'music.queue': queue, 'music.play_events': []
+      'nausicaa.music/tracks': [...['fern', 'moss', 'canopy'].map(id => ({ id, file: `Music/${id}.mp4`, title: id, artist: 'Forest' })), ...rescanned],
+      'nausicaa.music/queue': queue, 'nausicaa.music/play_events': []
     }
   })
   return { ...mock, ...connectPlayback(mock.api) }
@@ -35,20 +32,14 @@ describe('persistent Music queue', () => {
     expect(f.player.load).not.toHaveBeenCalled()
     expect(f.player.play).not.toHaveBeenCalled()
     expect(f.backend.snapshot()).toMatchObject({ current: { id: 'fern' }, playing: false })
-    expect(f.datasets.get('music.queue')).toEqual([{ position: 0, songId: 'moss' }])
+    expect(f.datasets.get('nausicaa.music/queue')).toEqual([{ position: 0, songId: 'moss' }])
     await f.backend.dispose()
   })
 
   it('validates every admitted playback result against its declared output schema', async () => {
     const f = fixture([], [{ id: 'untagged', file: 'Music/untagged.mp4', title: 'untagged', artist: 'Unknown', artists: null, album: null, duration: null, favorite: null, addedAt: null, details: null }])
-    const operations = new Map<string, (value: unknown, context: PluginBackendOperationContext) => unknown>()
-    const api = { ...f.api, pluginId: 'music', playback: { createLocalPlayer: async () => f.player }, files: { release: async () => {} }, rpc: {
-      emit() {}, handle: () => () => {}, handleOperation: (name: string, handler: (value: unknown, context: PluginBackendOperationContext) => unknown) => { operations.set(name, handler); return () => {} }
-    } } as unknown as PluginBackendApi
-    const dispose = register(api)
-    const context = { id: 'playback-output', api, cancellation: new AbortController().signal } as PluginBackendOperationContext
+    const { invoke, dispose } = startBackend(f.api, { playback: { createLocalPlayer: async () => f.player } })
     try {
-      const schemas = new Map(config.runtime.services.flatMap(service => (service.metadata?.commands ?? []).map(command => [command.id, new Ajv({ strict: false, strictSchema: true, allErrors: true, validateFormats: false, allowUnionTypes: true, ownProperties: true }).compile(command.outputSchema)] as const)))
       const nodes = new Map((config.runtime.services.find(service => service.id === 'workflow.provider')!.metadata as unknown as { workflow: { nodes: Array<{ id: string; outputSchema: object }> } }).workflow.nodes.map(node => [node.id, new Ajv({ strict: false, allErrors: true, validateFormats: false, allowUnionTypes: true }).compile(node.outputSchema)] as const))
       const actions = [
         { type: 'start', ids: ['untagged', 'fern', 'moss', 'canopy'], index: 0 }, { type: 'pause' }, { type: 'resume' }, { type: 'toggle' },
@@ -56,16 +47,10 @@ describe('persistent Music queue', () => {
         { type: 'repeat' }, { type: 'shuffle' }, { type: 'flush' }, { type: 'add', ids: ['untagged', 'moss'], where: 'end' },
         { type: 'reorder', from: 1, to: 2 }, { type: 'playQueued', index: 1 }, { type: 'remove', index: 1 }, { type: 'stop' }, { type: 'clear' }, { type: 'eject' }
       ]
-      for (const action of actions) {
-        const result = await operations.get('command.playback.action')!(action, context)
-        const validate = schemas.get(`playback.${action.type}`)!
-        expect(validate(result), action.type + ': ' + JSON.stringify(validate.errors)).toBe(true)
-        expect(validate({}), action.type).toBe(false)
-        expect(nodes.get(`playback.${action.type}`)!(result), action.type).toBe(true)
+      for (const { type, ...input } of actions) {
+        expect(nodes.get(`playback.${type}`)!(await invoke(`playback.${type}`, input)), type).toBe(true)
       }
-      const snapshot = await operations.get('command.playback.snapshot')!({}, context)
-      expect(schemas.get('playback.snapshot')!(snapshot)).toBe(true)
-      expect(nodes.get('playback.snapshot')!(snapshot)).toBe(true)
+      expect(nodes.get('playback.snapshot')!(await invoke('playback.snapshot', {}))).toBe(true)
     } finally { await dispose() }
   })
 
@@ -88,9 +73,9 @@ describe('persistent Music queue', () => {
     f.observe({ status: 'ended', positionSeconds: 180 })
     await vi.waitFor(() => expect(f.backend.snapshot().current?.id).toBe('canopy'))
     await f.backend.dispatch({ type: 'flush' })
-    expect(f.datasets.get('music.play_events')?.map(row => row.songId)).toEqual(['fern', 'moss', 'canopy'])
+    expect(f.datasets.get('nausicaa.music/play_events')?.map(row => row.songId)).toEqual(['fern', 'moss', 'canopy'])
     expect(f.player.load).toHaveBeenCalledTimes(3)
-    expect(f.datasets.get('music.queue')).toEqual([])
+    expect(f.datasets.get('nausicaa.music/queue')).toEqual([])
     await f.backend.dispose()
   })
 
@@ -139,7 +124,7 @@ describe('persistent Music queue', () => {
     await f.backend.dispatch({ type: 'start', ids: ['fern'], index: 0 }, undefined, owner)
     expect(createLocalPlayer).toHaveBeenCalledOnce()
     expect(scopedLoad).toHaveBeenCalledOnce()
-    expect(scopedDataset).toHaveBeenCalledWith('music.tracks')
+    expect(scopedDataset).toHaveBeenCalledWith('tracks')
     expect(scopedSet).toHaveBeenCalled()
     await f.backend.dispose()
   })
@@ -153,7 +138,7 @@ describe('persistent Music queue', () => {
     await vi.waitFor(() => expect(f.player.load).toHaveBeenCalledTimes(2))
     await f.backend.dispatch({ type: 'flush' })
     expect(f.backend.snapshot().current?.id).toBe('fern')
-    expect(f.datasets.get('music.play_events')).toHaveLength(2)
+    expect(f.datasets.get('nausicaa.music/play_events')).toHaveLength(2)
     await f.backend.dispose()
   })
 
@@ -181,7 +166,7 @@ describe('persistent Music queue', () => {
     expect(f.backend.snapshot()).toMatchObject({ current: { id: 'canopy' }, position: 45, playing: false })
     expect(f.player.stop).not.toHaveBeenCalled()
     expect(f.backend.snapshot().queue.slice(f.backend.snapshot().index + 1).map(track => track.id)).toEqual(['fern', 'moss'])
-    expect(f.datasets.get('music.queue')).toHaveLength(2)
+    expect(f.datasets.get('nausicaa.music/queue')).toHaveLength(2)
     await f.backend.dispose()
   })
 
@@ -295,7 +280,7 @@ describe('persistent Music queue', () => {
     await expect(f.backend.dispatch({ type: 'start', ids: ['fern'], index: 0 })).rejects.toThrow(status === 'error' ? 'Media file is missing' : 'unknown')
     expect(f.player.load).toHaveBeenCalledOnce()
     expect(f.backend.snapshot().playing).toBe(false)
-    expect(f.datasets.get('music.play_events')).toEqual([])
+    expect(f.datasets.get('nausicaa.music/play_events')).toEqual([])
     await f.backend.dispose()
   })
 
@@ -313,8 +298,8 @@ describe('persistent Music queue', () => {
     const { revision: _r, sampleAgeMs: _a, ...baseline } = idle
     expect(rest).toEqual({ ...baseline, queue: [], repeat: 'all' })
     expect(f.getSnapshot()).toMatchObject({ primary: false, descriptor: { path: '' }, state: { status: 'stopped', positionSeconds: 0 } })
-    expect(f.datasets.get('music.queue')).toEqual([])
-    expect(f.datasets.get('music.play_events')?.map(row => row.songId)).toEqual(['moss'])
+    expect(f.datasets.get('nausicaa.music/queue')).toEqual([])
+    expect(f.datasets.get('nausicaa.music/play_events')?.map(row => row.songId)).toEqual(['moss'])
     expect(f.player.prepareNext).toHaveBeenLastCalledWith(null)
     await f.backend.dispatch({ type: 'eject' })
     expect(f.backend.snapshot()).toMatchObject({ queue: [], index: -1, current: null, playing: false })
@@ -330,7 +315,7 @@ describe('persistent Music queue', () => {
     await expect(f.backend.dispatch({ type: 'eject' }, undefined, owner)).rejects.toMatchObject({ code: 'PLAYER_UNLOAD_UNSUPPORTED', outcome: 'not-applied' })
     expect(f.player.unload).not.toHaveBeenCalled()
     expect(f.backend.snapshot()).toMatchObject({ current: { id: 'fern' }, playing: true })
-    expect(f.datasets.get('music.queue')).toEqual([{ position: 0, songId: 'moss' }])
+    expect(f.datasets.get('nausicaa.music/queue')).toEqual([{ position: 0, songId: 'moss' }])
     await f.backend.dispose()
   })
 
@@ -351,7 +336,7 @@ describe('persistent Music queue', () => {
     const f = fixture()
     await f.backend.dispatch({ type: 'start', ids: ['fern', 'moss'], index: 0 })
     f.observe({ positionSeconds: 45 })
-    await f.api.data.dataset('music.tracks').update({ id: 'fern' }, { title: 'Fern canopy', artist: 'Forest & Rain' })
+    await f.api.data.dataset('tracks').update({ id: 'fern' }, { title: 'Fern canopy', artist: 'Forest & Rain' })
     await vi.waitFor(() => expect(f.player.updateMetadata).toHaveBeenCalledWith(expect.objectContaining({ title: 'Fern canopy', artists: ['Forest', 'Rain'] })))
     expect(f.player.load).toHaveBeenCalledTimes(1)
     expect(f.backend.snapshot()).toMatchObject({ current: { title: 'Fern canopy' }, position: 45, playing: true })
@@ -374,7 +359,7 @@ describe('persistent Music queue', () => {
     await f.backend.dispatch({ type: 'start', ids: ['canopy', 'moss'], index: 0 })
     expect(f.backend.snapshot()).toMatchObject({ current: { id: 'canopy' } })
     await expect(f.backend.dispatch({ type: 'start', ids: ['canopy', 'gone'], index: 0 })).rejects.toThrow('no longer exists')
-    expect(queries.filter(id => id === 'music.tracks')).toEqual([])
+    expect(queries.filter(id => id === 'tracks')).toEqual([])
     await f.backend.dispose()
   })
 
@@ -405,12 +390,12 @@ describe('persistent Music queue', () => {
       const handle = dataset(id)
       return { ...handle, query: (query: Parameters<typeof handle.query>[0]) => { const keys = (query?.where?.id as { in?: unknown[] } | undefined)?.in; if (keys) gets.push(...keys); else queries.push(id); return handle.query(query) } }
     })
-    await dataset('music.tracks').update({ id: 'moss' }, { title: 'Moss bank' })
+    await dataset('tracks').update({ id: 'moss' }, { title: 'Moss bank' })
     await vi.waitFor(() => expect(f.backend.snapshot().queue).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'moss', title: 'Moss bank' })])))
-    await dataset('music.tracks').update({ id: 'canopy' }, { title: 'Canopy top' })
-    await dataset('music.tracks').delete({ id: 'moss' })
+    await dataset('tracks').update({ id: 'canopy' }, { title: 'Canopy top' })
+    await dataset('tracks').delete({ id: 'moss' })
     await f.backend.dispatch({ type: 'flush' })
-    expect(queries.filter(id => id === 'music.tracks')).toEqual([])
+    expect(queries.filter(id => id === 'tracks')).toEqual([])
     expect(gets).not.toContain('canopy')
     expect(gets.filter(id => id === 'moss')).toHaveLength(2)
     expect(f.backend.snapshot().queue).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'moss', title: 'Moss bank' })]))

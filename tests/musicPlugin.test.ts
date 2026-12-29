@@ -1,8 +1,7 @@
-import Ajv from 'ajv'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import * as React from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { IndexEntry, ValleyPluginManifest } from '@valley/plugin-sdk/types'
+import type { IndexEntry } from '@valley/plugin-sdk/types'
 import {
   applyDeleteSong,
   computeLibrarySync,
@@ -18,8 +17,8 @@ import {
 } from '../src/data'
 import { createStore, disposeStore, getStore, MusicStore, nextIndex } from '../src/store'
 import { connectPlayback } from './playbackFixture'
-import { registerMusicCommands } from '../src/commands'
-import { register } from '../src/index'
+import { mockHost, outputOf, previewOf, register, revisionOf, VIEW_COMMANDS, command, viewOf } from './host'
+import { PropertiesView } from '../src/index'
 import { initRuntime } from '../src/runtime'
 import { useMusic, useMusicCover } from '../src/hooks'
 import { SongEditor } from '../src/SongEditor'
@@ -41,13 +40,8 @@ import {
   upsertArtists
 } from '../src/artists'
 import type { Artist, HistoryEntry, Playlist, QueueEntry, Track } from '../src/types'
-import {
-  createMockValleyApi as createBaseMockValleyApi,
-  type MockApiOptions,
-  type MockValleyApi
-} from '@valley/plugin-testkit'
-import { METADATA_PANEL_SEGMENT_V1, PLUGIN_SURFACE_V1, WORKSPACE_VIEW_STATE_V1, WORKSPACE_DETAILS_V1, type DatasetRecord, type PluginIndexPage, type SongMetadataResult } from '@valley/plugin-sdk'
-import MUSIC_PLUGIN_CONFIG from '../config.json'
+import { checkPluginPlaces, pluginHeaderBar, type MockApiOptions, type MockValleyApi } from '@valley/plugin-testkit'
+import { PLACE_GONE, PLUGIN_SURFACE_V1, WORKSPACE_VIEW_STATE_V1, type DatasetRecord, type PluginIndexPage, type PluginInspectionSubject, type SongMetadataResult } from '@valley/plugin-sdk'
 
 const audioRead = vi.fn(async () => new ArrayBuffer(8))
 const media = new WeakMap<MockValleyApi, ReturnType<typeof connectPlayback>>()
@@ -73,25 +67,20 @@ function createMockValleyApi(options: MusicMockOptions = {}): MockValleyApi {
     ...rest
   } = options
   const datasets: Record<string, DatasetRecord[]> = {
-    'music.tracks': tracks as unknown as DatasetRecord[],
-    'music.playlists': playlists.map(({ songIds: _songIds, ...playlist }) => playlist as DatasetRecord),
-    'music.playlist_tracks': playlists.flatMap((playlist) =>
+    'nausicaa.music/tracks': tracks as unknown as DatasetRecord[],
+    'nausicaa.music/playlists': playlists.map(({ songIds: _songIds, ...playlist }) => playlist as DatasetRecord),
+    'nausicaa.music/playlist_tracks': playlists.flatMap((playlist) =>
       playlist.songIds.map((trackId, position) => ({ playlistId: playlist.id, trackId, position }))
     ),
-    'music.play_events': history.map((entry, index) => ({ id: `test-play-${index}`, ...entry })),
-    'music.artists': artists.map(({ aliases: _aliases, ...artist }) => artist as DatasetRecord),
-    'music.artist_aliases': artists.flatMap((artist) =>
+    'nausicaa.music/play_events': history.map((entry, index) => ({ id: `test-play-${index}`, ...entry })),
+    'nausicaa.music/artists': artists.map(({ aliases: _aliases, ...artist }) => artist as DatasetRecord),
+    'nausicaa.music/artist_aliases': artists.flatMap((artist) =>
       (artist.aliases ?? []).map((alias) => ({ artistId: artist.id, alias }))
     ),
-    'music.queue': queue.map((entry, position) => ({ position, ...entry }))
+    'nausicaa.music/queue': queue.map((entry, position) => ({ position, ...entry }))
   }
-  const mock = createBaseMockValleyApi({
+  const mock = mockHost({
     ...rest,
-    manifest: {
-      id: 'music',
-      indexState: MUSIC_PLUGIN_CONFIG.indexState as 'scoped',
-      datasets: MUSIC_PLUGIN_CONFIG.datasets as unknown as ValleyPluginManifest['datasets']
-    },
     settings: { musicPath: 'Music', ...settings, ...(navigationState ? { navigationState } : {}) },
     datasets
   })
@@ -101,30 +90,17 @@ function createMockValleyApi(options: MusicMockOptions = {}): MockValleyApi {
     if (method === 'audio.close') return null
     throw new Error(`Unexpected backend call: ${method}`)
   }) as unknown as typeof mock.api.backend.call
-  const registrations = vi.spyOn(mock.api.commands, 'register')
-  const execute = mock.api.commands.execute.bind(mock.api.commands)
-  const validator = new Ajv({ strict: false, strictSchema: true, allErrors: true, validateFormats: false, ownProperties: true })
-  mock.api.commands.execute = vi.fn(async (id, input, context) => {
-    const result = await execute(id, input, context)
-    if (result.ok) {
-      const command = registrations.mock.calls.map(([value]) => value).find(value => `music:${value.id}` === id) as { outputSchema?: Record<string, unknown> } | undefined
-      expect(command?.outputSchema, id).toBeDefined()
-      const validate = validator.compile(command!.outputSchema!)
-      expect(validate(result.value), `${id}: ${JSON.stringify(validate.errors)}`).toBe(true)
-    }
-    return result
-  }) as typeof mock.api.commands.execute
   media.set(mock, connectPlayback(mock.api))
   mock.api.ui.MediaSurface = props => React.createElement('div', { 'data-media-session': props.sessionId })
   return mock
 }
 
 const tracksOf = (mock: MockValleyApi): Track[] =>
-  (mock.datasets.get('music.tracks') ?? []) as unknown as Track[]
+  (mock.datasets.get('nausicaa.music/tracks') ?? []) as unknown as Track[]
 
 function playlistsOf(mock: MockValleyApi): Playlist[] {
-  const members = mock.datasets.get('music.playlist_tracks') ?? []
-  return (mock.datasets.get('music.playlists') ?? []).map((playlist) => {
+  const members = mock.datasets.get('nausicaa.music/playlist_tracks') ?? []
+  return (mock.datasets.get('nausicaa.music/playlists') ?? []).map((playlist) => {
     const result: Playlist = {
       id: String(playlist.id),
       name: String(playlist.name),
@@ -139,11 +115,11 @@ function playlistsOf(mock: MockValleyApi): Playlist[] {
 }
 
 const historyOf = (mock: MockValleyApi): HistoryEntry[] =>
-  (mock.datasets.get('music.play_events') ?? []).map(({ id: _id, ...entry }) => entry as unknown as HistoryEntry)
+  (mock.datasets.get('nausicaa.music/play_events') ?? []).map(({ id: _id, ...entry }) => entry as unknown as HistoryEntry)
 
 function artistsOf(mock: MockValleyApi): Artist[] {
-  const aliases = mock.datasets.get('music.artist_aliases') ?? []
-  return (mock.datasets.get('music.artists') ?? []).map((artist) => ({
+  const aliases = mock.datasets.get('nausicaa.music/artist_aliases') ?? []
+  return (mock.datasets.get('nausicaa.music/artists') ?? []).map((artist) => ({
     ...(artist as unknown as Omit<Artist, 'aliases'>),
     aliases: aliases.filter((entry) => entry.artistId === artist.id).map((entry) => String(entry.alias))
   }))
@@ -152,6 +128,8 @@ function artistsOf(mock: MockValleyApi): Artist[] {
 const track = (id: string, file = `${id}.mp4`): Track => ({ id, title: id, artist: 'a', file })
 const byId = (ids: string[]): Map<string, Track> => new Map(ids.map((id) => [id, track(id)]))
 const asset = (relPath: string): IndexEntry => ({ relPath, title: relPath, kind: 'asset', mtimeMs: 0 })
+const renderProperties = (subject: PluginInspectionSubject) => render(React.createElement(PropertiesView, { surfaceId: 'properties', subject: { relPath: '', kind: 'unsupported', subject } }))
+const mainSurface = (mock: MockValleyApi) => mock.api.interop.extensions.providers(PLUGIN_SURFACE_V1).find(({ extension }) => extension.surface === 'main_workspace')!.extension
 
 describe('Music Properties and explicit automation', () => {
   let restoreAudio: () => void
@@ -164,27 +142,21 @@ describe('Music Properties and explicit automation', () => {
     const off = register(mock.api)
     try {
       await vi.waitFor(() => expect(getStore()?.getSnapshot().loading).toBe(false))
-      const commands = vi.mocked(mock.api.commands.register).mock.calls.map(([value]) => value as typeof value & { outputSchema: Record<string, unknown> })
-      expect(commands).toHaveLength(52)
-      const ajv = new Ajv({ strict: false, strictSchema: true })
-      for (const command of commands) {
-        expect(command.outputSchema, command.id).toBeDefined()
-        const validate = ajv.compile(command.outputSchema)
-        expect(validate({ unexpected: true }), command.id).toBe(false)
-      }
-      for (const kind of ['tracks', 'artists', 'playlists', 'history']) expect((await mock.api.commands.execute('music:library-query', { kind })).ok).toBe(true)
-      expect((await mock.api.commands.execute('music:history', {})).ok).toBe(true)
-      const before = structuredClone(mock.datasets.get('music.playlist_tracks'))
-      expect((await mock.api.commands.execute('music:playlist-reorder', { id: 'canopy', songIds: ['moss', 'fern'] })).ok).toBe(true)
+      expect(VIEW_COMMANDS).toHaveLength(52)
+      for (const { id } of VIEW_COMMANDS) expect(outputOf(id)({ unexpected: true }), id).toBe(false)
+      for (const kind of ['tracks', 'artists', 'playlists', 'history']) expect((await mock.api.commands.execute('nausicaa.music:library-query', { kind })).ok).toBe(true)
+      expect((await mock.api.commands.execute('nausicaa.music:history', {})).ok).toBe(true)
+      const before = structuredClone(mock.datasets.get('nausicaa.music/playlist_tracks'))
+      expect((await mock.api.commands.execute('nausicaa.music:playlist-reorder', { id: 'canopy', songIds: ['moss', 'fern'] })).ok).toBe(true)
       expect(playlistsOf(mock)[0].songIds).toEqual(['moss', 'fern'])
       await mock.busUndo.at(-1)!.undo()
-      expect(mock.datasets.get('music.playlist_tracks')).toEqual(before)
+      expect(mock.datasets.get('nausicaa.music/playlist_tracks')).toEqual(before)
       const artists = artistsOf(mock)
-      expect((await mock.api.commands.execute('music:artist-update', { id: artists[0].id, bio: '' })).ok).toBe(true)
+      expect((await mock.api.commands.execute('nausicaa.music:artist-update', { id: artists[0].id, bio: '' })).ok).toBe(true)
       expect(artistsOf(mock)[0].bio).toBeNull()
-      expect((await mock.api.commands.execute('music:artist-merge', { sourceId: artists[1].id, targetId: artists[0].id })).ok).toBe(true)
+      expect((await mock.api.commands.execute('nausicaa.music:artist-merge', { sourceId: artists[1].id, targetId: artists[0].id })).ok).toBe(true)
       expect(artistsOf(mock)).toHaveLength(1)
-      expect((await mock.api.commands.execute('music:track-delete', { id: 'moss' })).ok).toBe(true)
+      expect((await mock.api.commands.execute('nausicaa.music:track-delete', { id: 'moss' })).ok).toBe(true)
       expect(tracksOf(mock).map(song => song.id)).toEqual(['fern'])
     } finally { off() }
   })
@@ -194,7 +166,7 @@ describe('Music Properties and explicit automation', () => {
     const mock = createMockValleyApi({ tracks: songs, playlists: [{ id: 'canopy', name: 'Canopy', songIds: songs.map(song => song.id) }], indexEntries: songs.map(song => asset(song.file)) })
     const off = register(mock.api)
     const call = async (id: string, input?: unknown) => {
-      const result = await mock.api.commands.execute(`music:${id}`, input)
+      const result = await mock.api.commands.execute(`nausicaa.music:${id}`, input)
       expect(result.ok, id).toBe(true)
       if (!result.ok) throw new Error(JSON.stringify(result))
       return result.value
@@ -214,9 +186,9 @@ describe('Music Properties and explicit automation', () => {
       await call('now')
       await call('play-last', { title: 'moss' })
       await call('play-last', { title: 'lichen' })
-      const beforeQueue = structuredClone(mock.datasets.get('music.queue'))
+      const beforeQueue = structuredClone(mock.datasets.get('nausicaa.music/queue'))
       await call('queue-reorder', { from: 0, to: 1 })
-      expect(mock.datasets.get('music.queue')).not.toEqual(beforeQueue)
+      expect(mock.datasets.get('nausicaa.music/queue')).not.toEqual(beforeQueue)
       await call('queue')
       await call('skip')
       await call('back')
@@ -240,7 +212,7 @@ describe('Music Properties and explicit automation', () => {
     const mock = createMockValleyApi({ tracks: [tagged, untagged], playlists: [{ id: 'canopy', name: 'Canopy', songIds: ['fern'] }], indexEntries: [tagged, untagged].map(song => asset(song.file)) })
     const off = register(mock.api)
     const call = async (id: string, input?: unknown) => {
-      const result = await mock.api.commands.execute(`music:${id}`, input)
+      const result = await mock.api.commands.execute(`nausicaa.music:${id}`, input)
       expect(result.ok, `${id}: ${JSON.stringify(result)}`).toBe(true)
     }
     try {
@@ -264,9 +236,9 @@ describe('Music Properties and explicit automation', () => {
     const off = register(mock.api)
     try {
       await vi.waitFor(() => expect(getStore()?.getSnapshot().loading).toBe(false))
-      expect(await mock.api.commands.execute('music:rename-playlist', { name: 'Nature', newName: 'Archive' })).toMatchObject({ ok: false, error: { message: expect.stringContaining('Ambiguous') } })
-      const subject = { pluginId: 'music', surface: 'main_workspace', view: { view: { mode: 'playlist', id: 'wetlands' } } }
-      const result = await mock.api.commands.execute('music:properties-update', { subject, values: { name: 'Wetland songs', cover: 'Pictures/reeds.png' } })
+      expect(await mock.api.commands.execute('nausicaa.music:rename-playlist', { name: 'Nature', newName: 'Archive' })).toMatchObject({ ok: false, error: { message: expect.stringContaining('Ambiguous') } })
+      const subject = { pluginId: 'nausicaa.music', surface: 'main_workspace', view: { view: { mode: 'playlist', id: 'wetlands' } } }
+      const result = await mock.api.commands.execute('nausicaa.music:properties-update', { subject, values: { name: 'Wetland songs', cover: 'Pictures/reeds.png' } })
       expect(result.ok).toBe(true)
       expect(getStore()?.getSnapshot().playlists.find((item) => item.id === 'wetlands')).toMatchObject({ name: 'Wetland songs', cover: 'Pictures/reeds.png' })
       expect(getStore()?.getSnapshot().playlists.find((item) => item.id === 'forest')?.name).toBe('Nature')
@@ -290,9 +262,8 @@ describe('Music Properties and explicit automation', () => {
     const off = register(mock.api)
     try {
       await vi.waitFor(() => expect(getStore()?.getSnapshot().loading).toBe(false))
-      const subject = { pluginId: 'music', surface: 'main_workspace' as const, view: { view: { mode: 'playlist', id: 'forest' } } }
-      const segment = mock.api.interop.extensions.providers(METADATA_PANEL_SEGMENT_V1)[0].extension
-      const { container } = render(React.createElement(React.Fragment, null, segment.render({ relPath: '', kind: 'unsupported', subject })))
+      const subject = { pluginId: 'nausicaa.music', surface: 'main_workspace' as const, view: { view: { mode: 'playlist', id: 'forest' } } }
+      const { container } = renderProperties(subject)
       const values = Object.fromEntries([...container.querySelectorAll('.props-info-row')].map(row => [row.querySelector('dt')?.textContent, row.querySelector('dd')?.textContent]))
       expect(values).toMatchObject({ Name: 'Forest', Cover: 'Music/Images/fern.png', Tracks: '3', 'Total time': '5:00', 'Tracks without duration': '1', Artists: '2', Fern: '2 songs · 5 min', Canopy: '2 songs · 2 min' })
       expect(container.querySelector('input, textarea, img, button')).toBeNull()
@@ -310,18 +281,21 @@ describe('Music Properties and explicit automation', () => {
       await surface.restore(state, undefined, { background: true })
       expect(getStore()?.getSnapshot()).toMatchObject({ pageView: { mode: 'song', id: 'oak' }, currentTrack: null })
       expect(mock.api.workspace.openMainTab).not.toHaveBeenCalled()
-      const subject = { pluginId: 'music', surface: 'main_workspace' as const, view: state }
-      const segment = mock.api.interop.extensions.providers(METADATA_PANEL_SEGMENT_V1)[0].extension
-      expect(await segment.inspect!({ relPath: '', kind: 'unsupported', subject })).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'title', readOnly: true }), expect.objectContaining({ id: 'favorite', type: 'boolean' })]))
-      const { container } = render(React.createElement(React.Fragment, null, segment.render({ relPath: '', kind: 'unsupported', subject })))
+      const subject = { pluginId: 'nausicaa.music', surface: 'main_workspace' as const, view: state }
+      const page = render(React.createElement(viewOf('music.page')))
+      expect(mock.readPublished('properties', 'music.page')).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'title', readOnly: true }), expect.objectContaining({ id: 'favorite', type: 'boolean' })]))
+      expect(mock.readPublished('page', 'music.page')).toEqual({ title: 'oak', itemId: 'oak', v: 1, library: 'music', view: { mode: 'song', id: 'oak' } })
+      page.unmount()
+      const { container } = renderProperties(subject)
       expect(container.querySelectorAll('.props-info-row')).toHaveLength(13)
       expect(screen.getByText('Music/oak.mp4', { selector: 'dd' })).toHaveClass('props-info-value')
       expect(container.querySelector('input:not([type="checkbox"]), .settings-row')).not.toBeInTheDocument()
       expect(screen.queryByRole('switch')).toBeNull()
-      await act(async () => { await mock.api.commands.execute('music:properties-update', { subject, values: { favorite: true } }) })
+      await act(async () => { await mock.api.commands.execute('nausicaa.music:properties-update', { subject, values: { favorite: true } }) })
       expect(getStore()?.getSnapshot().favorites.has('oak')).toBe(true)
-      expect(await mock.api.commands.execute('music:properties-update', { subject, values: { title: 'Changed tag' } })).toMatchObject({ ok: false, error: { message: expect.stringContaining('read-only') } })
-      await expect(surface.restore({ view: { mode: 'song', id: 'missing' } })).rejects.toThrow('no longer exists')
+      expect(await mock.api.commands.execute('nausicaa.music:properties-update', { subject, values: { title: 'Changed tag' } })).toMatchObject({ ok: false, error: { message: expect.stringContaining('read-only') } })
+      await expect(surface.restore({ v: 1, view: { mode: 'song', id: 'missing' } })).rejects.toThrow('no longer exists')
+      await expect(surface.restore({ view: { mode: 'song', id: 'oak' } })).rejects.toThrow('bookmark is invalid')
     } finally { off() }
   })
 })
@@ -596,7 +570,7 @@ describe('MusicStore', () => {
     const mock = createMockValleyApi({ settings: { musicPath: '' } })
     const dataset = mock.api.data.dataset.bind(mock.api.data)
     const query = vi.fn().mockRejectedValue(new Error('Library unavailable'))
-    vi.spyOn(mock.api.data, 'dataset').mockImplementation(id => id === 'music.tracks' ? { ...dataset(id), query } : dataset(id))
+    vi.spyOn(mock.api.data, 'dataset').mockImplementation(id => id === 'tracks' ? { ...dataset(id), query } : dataset(id))
     const store = new MusicStore(mock.api)
     try {
       await vi.waitFor(() => expect(store.getSnapshot()).toMatchObject({ loading: false, libraryError: 'Library unavailable' }))
@@ -631,11 +605,11 @@ describe('MusicStore', () => {
       expect(liked.tracks[1]).toBe(before.tracks[1])
       expect(liked.tracks[0]).not.toBe(before.tracks[0])
       reads.length = 0
-      await act(async () => { await dataset('music.play_events').insert({ id: 'play:new', songId: 'b', playedAt: '2026-01-02T00:00:00.000Z' } as DatasetRecord) })
+      await act(async () => { await dataset('play_events').insert({ id: 'play:new', songId: 'b', playedAt: '2026-01-02T00:00:00.000Z' } as DatasetRecord) })
       await vi.waitFor(() => expect(store.getSnapshot().history.map(track => track.id)).toEqual(['b', 'a']))
       // The testkit also notifies other datasets' subscribers of the insert; the host notifies only the touched one.
-      expect(reads).toContain('music.play_events')
-      expect(reads.filter(id => !['music.play_events', 'music.tracks'].includes(id))).toEqual([])
+      expect(reads).toContain('play_events')
+      expect(reads.filter(id => !['play_events', 'tracks'].includes(id))).toEqual([])
       expect(store.getSnapshot().tracks).toBe(liked.tracks)
     } finally { await store.dispose() }
   })
@@ -654,29 +628,29 @@ describe('MusicStore', () => {
       await vi.waitFor(() => expect(store.getSnapshot()).toMatchObject({ loading: false }))
       await vi.waitFor(() => expect(store.getSnapshot().tracks.map(track => track.id)).toEqual(['a', 'c', 'd']))
       queries.length = 0
-      await act(async () => { await dataset('music.tracks').update({ id: 'c' }, { title: 'Cee' }) })
+      await act(async () => { await dataset('tracks').update({ id: 'c' }, { title: 'Cee' }) })
       await vi.waitFor(() => expect(store.getSnapshot().tracks.map(track => track.title)).toEqual(['A', 'Cee', 'D']))
-      await act(async () => { await dataset('music.tracks').delete({ id: 'a' }) })
+      await act(async () => { await dataset('tracks').delete({ id: 'a' }) })
       await vi.waitFor(() => expect(store.getSnapshot().tracks.map(track => track.id)).toEqual(['c', 'd']))
-      expect(queries.filter(id => id === 'music.tracks')).toEqual([])
-      await act(async () => { await dataset('music.tracks').insert({ id: 'b', title: 'B', artist: 'Nova', file: 'Music/b.mp3' } as DatasetRecord) })
+      expect(queries.filter(id => id === 'tracks')).toEqual([])
+      await act(async () => { await dataset('tracks').insert({ id: 'b', title: 'B', artist: 'Nova', file: 'Music/b.mp3' } as DatasetRecord) })
       // A new track takes its place in the dataset's own order (the host's is the primary key).
-      await vi.waitFor(() => expect(store.getSnapshot().tracks.map(track => track.id)).toEqual(mock.datasets.get('music.tracks')!.map(row => row.id)))
+      await vi.waitFor(() => expect(store.getSnapshot().tracks.map(track => track.id)).toEqual(mock.datasets.get('nausicaa.music/tracks')!.map(row => row.id)))
       expect(store.getSnapshot().tracks).toHaveLength(3)
-      expect(queries.filter(id => id === 'music.tracks').length).toBeGreaterThan(0)
+      expect(queries.filter(id => id === 'tracks').length).toBeGreaterThan(0)
       queries.length = 0
       const many = Array.from({ length: 201 }, (_, index) => ({ id: `z${String(index).padStart(3, '0')}`, title: `Z${index}`, artist: 'Nova', file: `Music/z${index}.mp3` }))
-      await act(async () => { await dataset('music.tracks').upsert([{ id: 'c', title: 'C', artist: 'Nova', file: 'Music/c.mp3' }, ...many] as DatasetRecord[]) })
+      await act(async () => { await dataset('tracks').upsert([{ id: 'c', title: 'C', artist: 'Nova', file: 'Music/c.mp3' }, ...many] as DatasetRecord[]) })
       await vi.waitFor(() => expect(store.getSnapshot().tracks).toHaveLength(204))
       expect(store.getSnapshot().tracks.find(track => track.id === 'c')?.title).toBe('C')
-      expect(queries.filter(id => id === 'music.tracks').length).toBeGreaterThan(0)
+      expect(queries.filter(id => id === 'tracks').length).toBeGreaterThan(0)
     } finally { await store.dispose() }
   })
 
   it('reads only a newly recorded play and rereads the whole history for a row out of order', async () => {
     const tracks = [{ id: 'a', title: 'Alpha', artist: 'Nova', file: 'Music/a.mp3' }, { id: 'b', title: 'Beta', artist: 'Nova', file: 'Music/b.mp3' }] as Track[]
     const mock = createMockValleyApi({ tracks })
-    mock.datasets.set('music.play_events', [{ id: 'play:1000:a', songId: 'a', playedAt: '2026-01-01T00:00:00.000Z' }])
+    mock.datasets.set('nausicaa.music/play_events', [{ id: 'play:1000:a', songId: 'a', playedAt: '2026-01-01T00:00:00.000Z' }])
     const dataset = mock.api.data.dataset.bind(mock.api.data)
     const queries: string[] = []
     vi.spyOn(mock.api.data, 'dataset').mockImplementation(id => {
@@ -688,12 +662,12 @@ describe('MusicStore', () => {
       await vi.waitFor(() => expect(store.getSnapshot()).toMatchObject({ loading: false }))
       await vi.waitFor(() => expect(store.getSnapshot().history.map(track => track.id)).toEqual(['a']))
       queries.length = 0
-      await act(async () => { await dataset('music.play_events').insert({ id: 'play:2000:b', songId: 'b', playedAt: '2026-01-02T00:00:00.000Z' }) })
+      await act(async () => { await dataset('play_events').insert({ id: 'play:2000:b', songId: 'b', playedAt: '2026-01-02T00:00:00.000Z' }) })
       await vi.waitFor(() => expect(store.getSnapshot().history.map(track => track.id)).toEqual(['b', 'a']))
-      expect(queries).not.toContain('music.play_events')
+      expect(queries).not.toContain('play_events')
       expect(store.getSnapshot().topPlayed.map(entry => entry.track.id)).toEqual(['a', 'b'])
-      await act(async () => { await dataset('music.play_events').insert({ id: 'play:0500:b', songId: 'b', playedAt: '2025-12-31T00:00:00.000Z' }) })
-      await vi.waitFor(() => expect(queries).toContain('music.play_events'))
+      await act(async () => { await dataset('play_events').insert({ id: 'play:0500:b', songId: 'b', playedAt: '2025-12-31T00:00:00.000Z' }) })
+      await vi.waitFor(() => expect(queries).toContain('play_events'))
       await vi.waitFor(() => expect(store.getSnapshot().topPlayed).toEqual([expect.objectContaining({ plays: 2 }), expect.objectContaining({ plays: 1 })]))
       expect(store.getSnapshot().history.map(track => track.id)).toEqual(['b', 'a'])
     } finally { await store.dispose() }
@@ -868,7 +842,7 @@ describe('MusicStore', () => {
       store.playTrack(song)
       await store.flushPersistence()
       await vi.waitFor(() => expect(read).toHaveBeenCalledWith(song.file))
-      mock.datasets.set('music.tracks', [{ ...song, file: 'Music/renamed.mp3' }])
+      mock.datasets.set('nausicaa.music/tracks', [{ ...song, file: 'Music/renamed.mp3' }])
       mock.emitState({ indexEntries: [asset('Music/renamed.mp3')] })
       await store.load()
       await vi.waitFor(() => expect(read).toHaveBeenCalledWith('Music/renamed.mp3'))
@@ -1094,7 +1068,7 @@ describe('MusicStore', () => {
       await vi.waitFor(() => expect(store.getSnapshot().loading).toBe(false))
       const transact = mock.api.data.transaction
       const transaction = vi.spyOn(mock.api.data, 'transaction')
-      transaction.mockImplementationOnce((operations, options) => transact([...operations, { dataset: 'music.playlist_tracks', operation: 'delete-many', keys: [{ playlistId: 'large' }] }], options))
+      transaction.mockImplementationOnce((operations, options) => transact([...operations, { dataset: 'playlist_tracks', operation: 'delete-many', keys: [{ playlistId: 'large' }] }], options))
       await expect(store.reorderPlaylist('large', [])).rejects.toThrow()
       expect(transaction).toHaveBeenCalledOnce()
       expect(playlistsOf(mock)[0].songIds).toEqual(original)
@@ -1102,7 +1076,7 @@ describe('MusicStore', () => {
       await store.reorderPlaylist('large', [])
       expect(transaction).toHaveBeenCalledTimes(2)
       expect(transaction.mock.calls[1][0]).toHaveLength(2)
-      expect(transaction.mock.calls[1][0][1]).toEqual({ dataset: 'music.playlist_tracks', operation: 'delete-many', keys: original.map((_id, position) => ({ playlistId: 'large', position })) })
+      expect(transaction.mock.calls[1][0][1]).toEqual({ dataset: 'playlist_tracks', operation: 'delete-many', keys: original.map((_id, position) => ({ playlistId: 'large', position })) })
       expect(playlistsOf(mock)[0].songIds).toEqual([])
       expect(store.getSnapshot().playlists[0].songIds).toEqual([])
     } finally { store.dispose() }
@@ -1113,23 +1087,23 @@ describe('MusicStore', () => {
     const { store, mock } = makeStore({ tracks: songs, indexEntries: songs.map(song => asset(song.file)) })
     try {
       await vi.waitFor(() => expect(store.getSnapshot().loading).toBe(false))
-      const dataset = mock.api.data.dataset, queue = dataset('music.queue')
-      vi.spyOn(mock.api.data, 'dataset').mockImplementation(((id) => id === 'music.queue' ? queue : dataset(id)) as typeof dataset)
+      const dataset = mock.api.data.dataset, queue = dataset('queue')
+      vi.spyOn(mock.api.data, 'dataset').mockImplementation(((id) => id === 'queue' ? queue : dataset(id)) as typeof dataset)
       const applyBatch = queue.batch, batch = vi.spyOn(queue, 'batch')
       store.addTracksToQueue(songs, 'end')
       await store.flushPersistence()
       await mock.runBeforeUnload()
       expect(batch).toHaveBeenCalledOnce()
       expect(batch.mock.calls[0][0]).toHaveLength(1)
-      expect(mock.datasets.get('music.queue')).toHaveLength(1001)
+      expect(mock.datasets.get('nausicaa.music/queue')).toHaveLength(1001)
       batch.mockImplementationOnce((operations, options) => applyBatch([...operations, { operation: 'delete-many', keys: [{}] }], options))
       store.clearQueue()
       await expect(mock.runBeforeUnload()).rejects.toThrow()
-      expect(mock.datasets.get('music.queue')).toHaveLength(1001)
+      expect(mock.datasets.get('nausicaa.music/queue')).toHaveLength(1001)
       await mock.runBeforeUnload()
       expect(batch).toHaveBeenCalledTimes(3)
       expect(batch.mock.calls[2][0]).toEqual([{ operation: 'delete-many', keys: songs.map((_song, position) => ({ position })) }])
-      expect(mock.datasets.get('music.queue')).toEqual([])
+      expect(mock.datasets.get('nausicaa.music/queue')).toEqual([])
     } finally { store.dispose() }
   })
 
@@ -1143,9 +1117,9 @@ describe('MusicStore', () => {
       expect(transaction).toHaveBeenCalledOnce()
       expect(transaction.mock.calls[0][0].length).toBeLessThan(1000)
       expect(transaction.mock.calls[0][1]?.expected).toEqual(expect.arrayContaining([
-        expect.objectContaining({ dataset: 'music.artists', key: { id: 'source' }, revision: expect.any(Number) }),
-        expect.objectContaining({ dataset: 'music.artists', key: { id: 'target' }, revision: expect.any(Number) }),
-        expect.objectContaining({ dataset: 'music.artist_aliases', revision: expect.any(Number) })
+        expect.objectContaining({ dataset: 'artists', key: { id: 'source' }, revision: expect.any(Number) }),
+        expect.objectContaining({ dataset: 'artists', key: { id: 'target' }, revision: expect.any(Number) }),
+        expect.objectContaining({ dataset: 'artist_aliases', revision: expect.any(Number) })
       ]))
       expect(artistsOf(mock).find(artist => artist.id === 'target')?.aliases).toHaveLength(1003)
       const action = mock.undoActions.at(-1)!
@@ -1168,9 +1142,9 @@ describe('MusicStore', () => {
       let finish!: () => void
       const pending = new Promise<void>((resolve) => { finish = resolve })
       const dataset = mock.api.data.dataset
-      const queue = dataset('music.queue')
+      const queue = dataset('queue')
       const batch = queue.batch
-      vi.spyOn(mock.api.data, 'dataset').mockImplementation(((id) => id === 'music.queue' ? queue : dataset(id)) as typeof dataset)
+      vi.spyOn(mock.api.data, 'dataset').mockImplementation(((id) => id === 'queue' ? queue : dataset(id)) as typeof dataset)
       const writes = vi.spyOn(queue, 'batch').mockImplementation(async (...args) => {
         await pending
         return batch(...args)
@@ -1193,7 +1167,7 @@ describe('MusicStore', () => {
       await saving
       expect(flushPlayback).toHaveBeenCalled()
       expect(mock.api.settings.get().navigationState).toMatchObject({ searchQuery: 'new forest' })
-      expect(mock.datasets.get('music.queue')?.map((row) => row.songId)).toEqual(['oak', 'fern', 'oak'])
+      expect(mock.datasets.get('nausicaa.music/queue')?.map((row) => row.songId)).toEqual(['oak', 'fern', 'oak'])
       expect(writes).toHaveBeenCalledTimes(2)
       const savedNavigationWrites = navigationWrites.mock.calls.length
       const savedWrites = writes.mock.calls.length
@@ -1208,12 +1182,12 @@ describe('MusicStore', () => {
     const songs = ['oak', 'fern'].map((id) => track(id, `Music/${id}.mp4`))
     const mock = createMockValleyApi({ tracks: songs, queue: serializeQueue([songs[0]]), indexEntries: songs.map((song) => asset(song.file)) })
     const dataset = mock.api.data.dataset
-    const queue = dataset('music.queue')
+    const queue = dataset('queue')
     const query = queue.query
     let finish!: () => void
     const blocked = new Promise<void>((resolve) => { finish = resolve })
     const read = vi.spyOn(queue, 'query').mockImplementationOnce(async (...args) => { await blocked; return query(...args) })
-    vi.spyOn(mock.api.data, 'dataset').mockImplementation(((id) => id === 'music.queue' ? queue : dataset(id)) as typeof dataset)
+    vi.spyOn(mock.api.data, 'dataset').mockImplementation(((id) => id === 'queue' ? queue : dataset(id)) as typeof dataset)
     const store = new MusicStore(mock.api)
     try {
       await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1))
@@ -1224,7 +1198,7 @@ describe('MusicStore', () => {
       store.addTracksToQueue([songs[1]], 'end')
       await store.flushPersistence()
       await mock.runBeforeUnload()
-      expect(mock.datasets.get('music.queue')?.map((row) => row.songId)).toEqual(['oak', 'fern'])
+      expect(mock.datasets.get('nausicaa.music/queue')?.map((row) => row.songId)).toEqual(['oak', 'fern'])
     } finally { finish(); store.dispose() }
   })
 
@@ -1234,17 +1208,17 @@ describe('MusicStore', () => {
     try {
       await vi.waitFor(() => expect(store.getSnapshot().loading).toBe(false))
       const dataset = mock.api.data.dataset
-      const queue = dataset('music.queue')
-      vi.spyOn(mock.api.data, 'dataset').mockImplementation(((id) => id === 'music.queue' ? queue : dataset(id)) as typeof dataset)
+      const queue = dataset('queue')
+      vi.spyOn(mock.api.data, 'dataset').mockImplementation(((id) => id === 'queue' ? queue : dataset(id)) as typeof dataset)
       const writes = vi.spyOn(queue, 'batch').mockRejectedValue(new Error('disk full'))
       store.addTracksToQueue(store.getSnapshot().tracks, 'end')
       await expect(mock.runBeforeUnload()).rejects.toThrow('Could not save Music state')
       expect(writes).toHaveBeenCalledTimes(1)
       expect(store.getSnapshot().upNext.map((song) => song.id)).toEqual(['oak'])
-      expect(mock.datasets.get('music.queue')).toEqual([])
+      expect(mock.datasets.get('nausicaa.music/queue')).toEqual([])
       writes.mockRestore()
       await mock.runBeforeUnload()
-      expect(mock.datasets.get('music.queue')?.map((row) => row.songId)).toEqual(['oak'])
+      expect(mock.datasets.get('nausicaa.music/queue')?.map((row) => row.songId)).toEqual(['oak'])
     } finally { store.dispose() }
   })
 
@@ -1323,7 +1297,7 @@ describe('MusicStore', () => {
       expect(mock.driverCalls).toContainEqual({
         driver: 'settings',
         method: 'updatePluginSettings',
-        payload: { pluginId: 'music', key: 'musicPath', value: 'Audio' }
+        payload: { pluginId: 'nausicaa.music', key: 'musicPath', value: 'Audio' }
       })
       expect(tracksOf(mock).map((track) => track.file)).toEqual(
         expect.arrayContaining(['Audio/new.mp3', 'Audio/live.mov'])
@@ -1357,8 +1331,8 @@ describe('MusicStore', () => {
       expect(store.getSnapshot().libraryMode).toBe('podcast')
       await vi.waitFor(() => expect(mock.api.settings.get().libraryMode).toBe('podcast'))
       store.showPodcastShow('daily')
-      expect(store.getSnapshot()).toMatchObject({ podcastView: { mode: 'show', id: 'daily' }, podcastCanGoBack: true })
-      store.goPodcastHistory(-1)
+      expect(store.getSnapshot()).toMatchObject({ podcastView: { mode: 'show', id: 'daily' } })
+      store.showPodcastHome()
       expect(store.getSnapshot().podcastView).toEqual({ mode: 'home' })
     } finally { await store.dispose() }
   })
@@ -1490,7 +1464,7 @@ describe('MusicStore', () => {
     fireEvent.change(folderField, { target: { value: 'Audio' } })
     fireEvent.blur(folderField)
     await waitFor(() => expect(settingsWrites()).toHaveLength(1))
-    expect(settingsWrites()[0]?.payload).toEqual({ pluginId: 'music', key: 'musicPath', value: 'Audio' })
+    expect(settingsWrites()[0]?.payload).toEqual({ pluginId: 'nausicaa.music', key: 'musicPath', value: 'Audio' })
     await screen.findByText('Saved and rescanned.')
     fireEvent.change(folderField, { target: { value: '' } })
     fireEvent.blur(folderField)
@@ -1810,7 +1784,6 @@ describe('MusicStore', () => {
     const song = track('a', 'Music/a.mp4')
     const mock = createMockValleyApi({ tracks: [song], indexEntries: [asset(song.file)] })
     const store = createRuntimeStore(mock)
-    const off = registerMusicCommands(mock.api)
     try {
       await vi.waitFor(() => expect(store.getSnapshot().tracks).toHaveLength(1))
       store.playTrack(song)
@@ -1821,19 +1794,18 @@ describe('MusicStore', () => {
       mock.api.backend.call = vi.fn(async (method, input) => method === 'playback.action' && (input as { type?: string })?.type === 'resume'
         ? media.get(mock)!.backend.snapshot()
         : invoke(method, input)) as typeof mock.api.backend.call
-      const result = await mock.api.commands.execute('music:resume')
+      const result = await mock.api.commands.execute('nausicaa.music:resume')
       expect(result.ok).toBe(false)
       expect(store.getSnapshot().isPlaying).toBe(false)
       expect(mock.api.backend.call).toHaveBeenCalledWith('playback.action', { type: 'resume' })
       expect(media.get(mock)!.player.play).not.toHaveBeenCalled()
-    } finally { off(); disposeStore(mock.api, store) }
+    } finally { disposeStore(mock.api, store) }
   })
 
   it('reports nothing left to play when resuming a finished last song with repeat off', async () => {
     const song = track('a', 'Music/a.mp4')
     const mock = createMockValleyApi({ tracks: [song], indexEntries: [asset(song.file)] })
     const store = createRuntimeStore(mock)
-    const off = registerMusicCommands(mock.api)
     try {
       await vi.waitFor(() => expect(store.getSnapshot().tracks).toHaveLength(1))
       store.playTrack(song)
@@ -1841,24 +1813,23 @@ describe('MusicStore', () => {
       const player = media.get(mock)!
       player.observe({ status: 'ended', positionSeconds: 0.1, durationSeconds: 0.1 })
       vi.mocked(player.player.load).mockImplementationOnce(async descriptor => ({ ...player.getSnapshot()!, descriptor, state: { ...player.getSnapshot()!.state, status: 'ended', positionSeconds: 0.1, durationSeconds: 0.1 } }))
-      expect(await mock.api.commands.execute('music:resume')).toMatchObject({ ok: true, value: { playing: false, resumed: false, track: { id: 'a' } } })
+      expect(await mock.api.commands.execute('nausicaa.music:resume')).toMatchObject({ ok: true, value: { playing: false, resumed: false, track: { id: 'a' } } })
       expect(store.getSnapshot()).toMatchObject({ isPlaying: false, currentTime: 0.1, duration: 0.1 })
       expect(player.player.load).toHaveBeenCalledOnce()
-    } finally { off(); disposeStore(mock.api, store) }
+    } finally { disposeStore(mock.api, store) }
   })
 
   it('reports the end of the queue when skipping past the last song with repeat off', async () => {
     const song = track('a', 'Music/a.mp4')
     const mock = createMockValleyApi({ tracks: [song], indexEntries: [asset(song.file)] })
     const store = createRuntimeStore(mock)
-    const off = registerMusicCommands(mock.api)
     try {
       await vi.waitFor(() => expect(store.getSnapshot().tracks).toHaveLength(1))
       store.playTrack(song)
       await store.flushPersistence()
-      const result = await mock.api.commands.execute('music:skip')
+      const result = await mock.api.commands.execute('nausicaa.music:skip')
       expect(result).toMatchObject({ ok: true, value: { track: null } })
-    } finally { off(); disposeStore(mock.api, store) }
+    } finally { disposeStore(mock.api, store) }
   })
 
   it('exposes selected playlist actions to the command palette', async () => {
@@ -1870,7 +1841,6 @@ describe('MusicStore', () => {
       indexEntries: songs.map((song) => asset(song.file))
     })
     const store = createRuntimeStore(mock)
-    const off = registerMusicCommands(mock.api)
     try {
       await vi.waitFor(() => expect(store.getSnapshot().playlists).toHaveLength(1))
       const paletteIds = [
@@ -1880,29 +1850,29 @@ describe('MusicStore', () => {
         'selected-playlist-last'
       ]
       for (const id of paletteIds) {
-        expect(mock.commands.find((command) => command.id === id)?.paletteSafe).not.toBe(false)
+        expect(command(id)).toMatchObject({ run: { kind: 'view' } })
+        expect(command(id).paletteSafe).not.toBe(false)
       }
 
       store.setFocusedPlaylist('mix')
-      const next = await mock.api.commands.execute('music:selected-playlist-next')
+      const next = await mock.api.commands.execute('nausicaa.music:selected-playlist-next')
       expect(next.ok).toBe(true)
       expect(store.getSnapshot().upNext.map((t) => t.id)).toEqual(['b', 'c'])
 
-      const play = await mock.api.commands.execute('music:selected-playlist-play')
+      const play = await mock.api.commands.execute('nausicaa.music:selected-playlist-play')
       expect(play.ok).toBe(true)
       expect(store.getSnapshot().currentTrack?.id).toBe('b')
       expect(store.getSnapshot().currentPlaylistId).toBe('mix')
 
-      const last = await mock.api.commands.execute('music:selected-playlist-last')
+      const last = await mock.api.commands.execute('nausicaa.music:selected-playlist-last')
       expect(last.ok).toBe(true)
       expect(store.getSnapshot().upNext.map((t) => t.id)).toEqual(['c', 'b', 'c'])
 
-      const shuffle = await mock.api.commands.execute('music:selected-playlist-shuffle')
+      const shuffle = await mock.api.commands.execute('nausicaa.music:selected-playlist-shuffle')
       expect(shuffle.ok).toBe(true)
       expect(store.getSnapshot().shuffle).toBe(true)
       expect(store.getSnapshot().currentPlaylistId).toBe('mix')
     } finally {
-      off()
       disposeStore(mock.api, store)
     }
   })
@@ -1910,7 +1880,6 @@ describe('MusicStore', () => {
   it('waits for each repeat change before requesting the next mode', async () => {
     const mock = createMockValleyApi()
     const store = createRuntimeStore(mock)
-    const off = registerMusicCommands(mock.api)
     const release: (() => void)[] = []
     const call = mock.api.backend.call.bind(mock.api.backend)
     const cycle = store.cycleRepeat.bind(store)
@@ -1925,9 +1894,9 @@ describe('MusicStore', () => {
     }) as typeof mock.api.backend.call
     try {
       await vi.waitFor(() => expect(store.getSnapshot().loading).toBe(false))
-      expect(mock.commands.find(command => command.id === 'repeat')?.sideEffect).toBe('execute')
+      expect(command('repeat').sideEffect).toBe('execute')
       let settled = false
-      const result = mock.api.commands.execute('music:repeat', { mode: 'one' }).then(value => { settled = true; return value })
+      const result = mock.api.commands.execute('nausicaa.music:repeat', { mode: 'one' }).then(value => { settled = true; return value })
       await vi.waitFor(() => expect(release).toHaveLength(1))
       expect(cycles).toBe(1)
       expect(settled).toBe(false)
@@ -1940,11 +1909,10 @@ describe('MusicStore', () => {
       expect(await result).toMatchObject({ ok: true, value: { mode: 'one' } })
       expect(store.getSnapshot().repeatMode).toBe('one')
       expect(mock.api.settings.get().player).toMatchObject({ repeat: 'one' })
-      expect(await mock.api.commands.execute('music:repeat', { mode: 'one' })).toMatchObject({ ok: true, value: { mode: 'one' } })
+      expect(await mock.api.commands.execute('nausicaa.music:repeat', { mode: 'one' })).toMatchObject({ ok: true, value: { mode: 'one' } })
       expect(cycles).toBe(2)
     } finally {
       release.forEach(resolve => resolve())
-      off()
       disposeStore(mock.api, store)
     }
   })
@@ -1952,7 +1920,6 @@ describe('MusicStore', () => {
   it('does not repeat a mode change after losing its backend acknowledgement', async () => {
     const mock = createMockValleyApi()
     const store = createRuntimeStore(mock)
-    const off = registerMusicCommands(mock.api)
     const call = mock.api.backend.call.bind(mock.api.backend)
     let cycles = 0
     mock.api.backend.call = vi.fn(async (method, payload) => {
@@ -1965,12 +1932,11 @@ describe('MusicStore', () => {
     }) as typeof mock.api.backend.call
     try {
       await vi.waitFor(() => expect(store.getSnapshot().loading).toBe(false))
-      const result = await mock.api.commands.execute('music:repeat', { mode: 'one' })
+      const result = await mock.api.commands.execute('nausicaa.music:repeat', { mode: 'one' })
       expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('unknown') } })
       expect(cycles).toBe(1)
       expect(store.getSnapshot().repeatMode).toBe('all')
     } finally {
-      off()
       disposeStore(mock.api, store)
     }
   })
@@ -1983,22 +1949,20 @@ describe('MusicStore', () => {
       indexEntries: songs.map((song) => asset(song.file))
     })
     const store = createRuntimeStore(mock)
-    const off = registerMusicCommands(mock.api)
     try {
       await vi.waitFor(() => expect(store.getSnapshot().tracks).toHaveLength(2))
 
-      const opened = await mock.api.commands.execute('music:open-media', { path: 'Music/b.mp4' })
+      const opened = await mock.api.commands.execute('nausicaa.music:open-media', { path: 'Music/b.mp4' })
       expect(opened.ok).toBe(true)
       expect(store.getSnapshot().currentTrack?.id).toBe('b')
       expect(store.getSnapshot().pageView).toMatchObject({ reveal: 'b' })
 
       // A file outside the library is refused — that is what lets the host fall
       // back to the built-in media player instead of opening an empty Music tab.
-      const missing = await mock.api.commands.execute('music:open-media', { path: 'Elsewhere/x.mp3' })
+      const missing = await mock.api.commands.execute('nausicaa.music:open-media', { path: 'Elsewhere/x.mp3' })
       expect(missing.ok).toBe(false)
       expect(store.getSnapshot().currentTrack?.id).toBe('b')
     } finally {
-      off()
       disposeStore(mock.api, store)
     }
   })
@@ -2012,27 +1976,25 @@ describe('MusicStore', () => {
       indexEntries: songs.map((song) => asset(song.file))
     })
     const store = createRuntimeStore(mock)
-    const off = registerMusicCommands(mock.api)
     try {
       await vi.waitFor(() => expect(store.getSnapshot().playlists).toHaveLength(1))
       const first = store.getSnapshot().tracks[0]
       expect(first).toBeDefined()
       store.playQueue([first!], 0, null)
       await store.flushPersistence()
-      const next = await mock.api.commands.execute('music:playlist-next', { name: 'canopy' })
+      const next = await mock.api.commands.execute('nausicaa.music:playlist-next', { name: 'canopy' })
       expect(next.ok).toBe(true)
       expect(store.getSnapshot().upNext.map((t) => t.id)).toEqual(['b', 'c'])
 
-      const last = await mock.api.commands.execute('music:playlist-last', { name: 'canopy' })
+      const last = await mock.api.commands.execute('nausicaa.music:playlist-last', { name: 'canopy' })
       expect(last.ok).toBe(true)
       expect(store.getSnapshot().upNext.map((t) => t.id)).toEqual(['b', 'c', 'b', 'c'])
 
-      const shuffle = await mock.api.commands.execute('music:playlist-shuffle', { name: 'canopy' })
+      const shuffle = await mock.api.commands.execute('nausicaa.music:playlist-shuffle', { name: 'canopy' })
       expect(shuffle.ok).toBe(true)
       expect(store.getSnapshot().shuffle).toBe(true)
       expect(store.getSnapshot().currentPlaylistId).toBe('mix')
     } finally {
-      off()
       disposeStore(mock.api, store)
     }
   })
@@ -2044,27 +2006,25 @@ describe('MusicStore', () => {
       track('c', 'Music/c.mp4')
     ]
     const mock = createMockValleyApi({ tracks: songs, indexEntries: songs.map((song) => asset(song.file)) })
-    const store = createRuntimeStore(mock), off = registerMusicCommands(mock.api)
+    const store = createRuntimeStore(mock)
     try {
       await vi.waitFor(() => expect(store.getSnapshot().tracks).toHaveLength(3))
-      expect(await mock.api.commands.execute('music:play', { title: 'Shared title' })).toMatchObject({ ok: false, error: { message: expect.stringContaining('a, b') } })
+      expect(await mock.api.commands.execute('nausicaa.music:play', { title: 'Shared title' })).toMatchObject({ ok: false, error: { message: expect.stringContaining('a, b') } })
       expect(store.getSnapshot().currentTrack).toBeNull()
-      expect(await mock.api.commands.execute('music:play', { title: 'Music/b.mp4', exact: true })).toMatchObject({ ok: true, value: { played: true, track: { id: 'b' }, alternatives: [] } })
-      expect(await mock.api.commands.execute('music:play', { title: 'a' })).toMatchObject({ ok: true, value: { played: true, track: { id: 'a' } } })
+      expect(await mock.api.commands.execute('nausicaa.music:play', { title: 'Music/b.mp4', exact: true })).toMatchObject({ ok: true, value: { played: true, track: { id: 'b' }, alternatives: [] } })
+      expect(await mock.api.commands.execute('nausicaa.music:play', { title: 'a' })).toMatchObject({ ok: true, value: { played: true, track: { id: 'a' } } })
 
       store.playQueue([songs[2], songs[0], songs[1], songs[0]], 0)
 
       await store.flushPersistence()
-      expect(await mock.api.commands.execute('music:remove-from-queue', { title: 'Shared title' })).toMatchObject({ ok: false, error: { message: expect.stringContaining('1 [a], 2 [b], 3 [a]') } })
-      expect(await mock.api.commands.execute('music:remove-from-queue', { title: 'a' })).toMatchObject({ ok: false, error: { message: expect.stringContaining('1 [a], 3 [a]') } })
+      expect(await mock.api.commands.execute('nausicaa.music:remove-from-queue', { title: 'Shared title' })).toMatchObject({ ok: false, error: { message: expect.stringContaining('1 [a], 2 [b], 3 [a]') } })
+      expect(await mock.api.commands.execute('nausicaa.music:remove-from-queue', { title: 'a' })).toMatchObject({ ok: false, error: { message: expect.stringContaining('1 [a], 3 [a]') } })
       expect(store.getSnapshot().upNext.map((song) => song.id)).toEqual(['a', 'b', 'a'])
-      expect(await mock.api.commands.execute('music:remove-from-queue', { title: 'b' })).toMatchObject({ ok: true, value: { track: { id: 'b' }, position: 2 } })
-      const remove = mock.commands.find((command) => command.id === 'remove-from-queue')!
-      const cliInput = remove.input!.fromCli!([], { index: '2' })
-      expect(await mock.api.commands.execute('music:remove-from-queue', cliInput)).toMatchObject({ ok: true, value: { track: { id: 'a' }, position: 2 } })
-      expect(await mock.api.commands.execute('music:remove-from-queue', { index: 0 })).toMatchObject({ ok: false })
+      expect(await mock.api.commands.execute('nausicaa.music:remove-from-queue', { title: 'b' })).toMatchObject({ ok: true, value: { track: { id: 'b' }, position: 2 } })
+      expect(await mock.api.commands.execute('nausicaa.music:remove-from-queue', { index: 2 })).toMatchObject({ ok: true, value: { track: { id: 'a' }, position: 2 } })
+      expect(await mock.api.commands.execute('nausicaa.music:remove-from-queue', { index: 0 })).toMatchObject({ ok: false })
       expect(store.getSnapshot().upNext.map((song) => song.id)).toEqual(['a'])
-    } finally { off(); disposeStore(mock.api, store) }
+    } finally { disposeStore(mock.api, store) }
   })
 
   it('revises only the affected music records and ignores playback time and unrelated edits', async () => {
@@ -2074,14 +2034,14 @@ describe('MusicStore', () => {
       playlists: [{ id: 'first', name: 'First', songIds: ['a', 'b'] }, { id: 'other', name: 'Other', songIds: ['c'] }],
       indexEntries: songs.map((song) => asset(song.file))
     })
-    const store = createRuntimeStore(mock), off = registerMusicCommands(mock.api)
-    const revision = async (id: string, input: unknown = undefined): Promise<string> => JSON.stringify(await mock.commands.find((command) => command.id === id)!.revision!(input))
+    const store = createRuntimeStore(mock)
+    const revision = revisionOf
     try {
       await vi.waitFor(() => expect(store.getSnapshot().tracks).toHaveLength(3))
       store.playQueue(songs, 0)
       await store.flushPersistence()
       const favorite = await revision('favorite', { title: 'a', exact: false })
-      const rename = await revision('rename-playlist', { name: 'first' })
+      const rename = await revision('rename-playlist', { name: 'first', newName: 'Next' })
       const clear = await revision('clear-playlist', { name: 'first' })
       const cover = await revision('set-cover', { name: 'first' })
       const remove = await revision('track-delete', { id: 'a' })
@@ -2092,7 +2052,7 @@ describe('MusicStore', () => {
       await store.renamePlaylist('other', 'Other renamed')
       await store.toggleFavorite('c')
       expect(await revision('favorite', { title: 'a', exact: false })).toBe(favorite)
-      expect(await revision('rename-playlist', { name: 'first' })).toBe(rename)
+      expect(await revision('rename-playlist', { name: 'first', newName: 'Next' })).toBe(rename)
       expect(await revision('clear-playlist', { name: 'first' })).toBe(clear)
       expect(await revision('track-delete', { id: 'a' })).toBe(remove)
       expect(await revision('skip')).toBe(playback)
@@ -2101,24 +2061,24 @@ describe('MusicStore', () => {
       expect(await revision('play-last', { title: 'b', exact: false })).toBe(append)
       await store.addToPlaylist('first', 'c')
       expect(await revision('clear-playlist', { name: 'first' })).not.toBe(clear)
-      expect(await revision('rename-playlist', { name: 'first' })).toBe(rename)
+      expect(await revision('rename-playlist', { name: 'first', newName: 'Next' })).toBe(rename)
       expect(await revision('set-cover', { name: 'first' })).toBe(cover)
       expect(await revision('track-delete', { id: 'a' })).not.toBe(remove)
       await store.toggleFavorite('a')
       expect(await revision('favorite', { title: 'a', exact: false })).not.toBe(favorite)
       await store.renamePlaylist('first', 'First renamed')
-      expect(await revision('rename-playlist', { name: 'first' })).not.toBe(rename)
-    } finally { off(); disposeStore(mock.api, store) }
+      expect(await revision('rename-playlist', { name: 'first', newName: 'Next' })).not.toBe(rename)
+    } finally { disposeStore(mock.api, store) }
   })
 
   it('previews persistent mutations without writing and classifies volume as an execution', async () => {
     const songs = ['a', 'b'].map((id) => track(id, `Music/${id}.mp4`))
     const mock = createMockValleyApi({ tracks: songs, playlists: [{ id: 'mix', name: 'Mix', songIds: ['a'] }], indexEntries: songs.map((song) => asset(song.file)) })
-    const store = createRuntimeStore(mock), off = registerMusicCommands(mock.api)
+    const store = createRuntimeStore(mock)
     try {
       await vi.waitFor(() => expect(store.getSnapshot().tracks).toHaveLength(2))
       const snapshot = store.getSnapshot(), datasets = structuredClone([...mock.datasets])
-      const preview = (id: string, input: unknown): unknown => mock.commands.find((command) => command.id === id)!.preview!(input)
+      const preview = previewOf
       expect(preview('play', { title: 'a', exact: false })).toMatchObject({ action: 'play', track: { id: 'a' } })
       expect(preview('favorite', { title: 'a', exact: false, on: true })).toMatchObject({ previous: false, favorite: true })
       expect(preview('track-delete', { id: 'a' })).toMatchObject({ track: { id: 'a' }, playlists: [{ id: 'mix' }] })
@@ -2126,10 +2086,10 @@ describe('MusicStore', () => {
       expect(preview('volume', { level: 37 })).toMatchObject({ volume: 37 })
       expect(store.getSnapshot()).toBe(snapshot)
       expect([...mock.datasets]).toEqual(datasets)
-      expect(mock.commands.find((command) => command.id === 'volume')!.sideEffect).toBe('execute')
-      expect(await mock.api.commands.execute('music:volume', { level: 37 })).toMatchObject({ ok: true, value: { volume: 37 } })
+      expect(command('volume').sideEffect).toBe('execute')
+      expect(await mock.api.commands.execute('nausicaa.music:volume', { level: 37 })).toMatchObject({ ok: true, value: { volume: 37 } })
       expect(store.getSnapshot().volume).toBe(0.37)
-    } finally { off(); disposeStore(mock.api, store) }
+    } finally { disposeStore(mock.api, store) }
   })
 
   it('queues, reorders and clears single tracks through the new queue commands', async () => {
@@ -2140,29 +2100,27 @@ describe('MusicStore', () => {
       indexEntries: songs.map((song) => asset(song.file))
     })
     const store = createRuntimeStore(mock)
-    const off = registerMusicCommands(mock.api)
     try {
       await vi.waitFor(() => expect(store.getSnapshot().tracks).toHaveLength(4))
       store.playQueue([store.getSnapshot().tracks[0]!], 0, null)
       await store.flushPersistence()
       // play-last appends; play-next jumps to the front of up-next.
-      expect((await mock.api.commands.execute('music:play-last', { title: 'b' })).ok).toBe(true)
-      expect((await mock.api.commands.execute('music:play-last', { title: 'c' })).ok).toBe(true)
-      expect((await mock.api.commands.execute('music:play-next', { title: 'd' })).ok).toBe(true)
+      expect((await mock.api.commands.execute('nausicaa.music:play-last', { title: 'b' })).ok).toBe(true)
+      expect((await mock.api.commands.execute('nausicaa.music:play-last', { title: 'c' })).ok).toBe(true)
+      expect((await mock.api.commands.execute('nausicaa.music:play-next', { title: 'd' })).ok).toBe(true)
       expect(store.getSnapshot().upNext.map((t) => t.id)).toEqual(['d', 'b', 'c'])
 
       // remove by title, then by 1-based index.
-      expect((await mock.api.commands.execute('music:remove-from-queue', { title: 'b' })).ok).toBe(true)
+      expect((await mock.api.commands.execute('nausicaa.music:remove-from-queue', { title: 'b' })).ok).toBe(true)
       expect(store.getSnapshot().upNext.map((t) => t.id)).toEqual(['d', 'c'])
-      expect((await mock.api.commands.execute('music:remove-from-queue', { index: 1 })).ok).toBe(true)
+      expect((await mock.api.commands.execute('nausicaa.music:remove-from-queue', { index: 1 })).ok).toBe(true)
       expect(store.getSnapshot().upNext.map((t) => t.id)).toEqual(['c'])
 
-      const cleared = await mock.api.commands.execute('music:clear-queue')
+      const cleared = await mock.api.commands.execute('nausicaa.music:clear-queue')
       expect(cleared.ok).toBe(true)
       if (cleared.ok) expect((cleared.value as { removed: number }).removed).toBe(1)
       expect(store.getSnapshot().upNext).toHaveLength(0)
     } finally {
-      off()
       disposeStore(mock.api, store)
     }
   })
@@ -2176,23 +2134,21 @@ describe('MusicStore', () => {
       indexEntries: songs.map((song) => asset(song.file))
     })
     const store = createRuntimeStore(mock)
-    const off = registerMusicCommands(mock.api)
     try {
       await vi.waitFor(() => expect(store.getSnapshot().tracks).toHaveLength(2))
 
-      const cover = await mock.api.commands.execute('music:set-cover', { name: 'mix', cover: 'art.png' })
+      const cover = await mock.api.commands.execute('nausicaa.music:set-cover', { name: 'mix', cover: 'art.png' })
       expect(cover.ok).toBe(true)
       await vi.waitFor(() => expect(store.getSnapshot().playlists.find((p) => p.id === 'mix')?.cover).toBe('art.png'))
 
       // favorite explicitly on, then idempotent (no double-toggle), then off.
-      expect((await mock.api.commands.execute('music:favorite', { title: 'a', on: true })).ok).toBe(true)
+      expect((await mock.api.commands.execute('nausicaa.music:favorite', { title: 'a', on: true })).ok).toBe(true)
       await vi.waitFor(() => expect(store.getSnapshot().favorites.has('a')).toBe(true))
-      expect((await mock.api.commands.execute('music:favorite', { title: 'a', on: true })).ok).toBe(true)
+      expect((await mock.api.commands.execute('nausicaa.music:favorite', { title: 'a', on: true })).ok).toBe(true)
       expect(store.getSnapshot().favorites.has('a')).toBe(true)
-      expect((await mock.api.commands.execute('music:favorite', { title: 'a' })).ok).toBe(true)
+      expect((await mock.api.commands.execute('nausicaa.music:favorite', { title: 'a' })).ok).toBe(true)
       await vi.waitFor(() => expect(store.getSnapshot().favorites.has('a')).toBe(false))
     } finally {
-      off()
       disposeStore(mock.api, store)
     }
   })
@@ -2213,11 +2169,10 @@ describe('MusicStore', () => {
       indexEntries: songs.map((song) => asset(song.file))
     })
     const store = createRuntimeStore(mock)
-    const off = registerMusicCommands(mock.api)
     try {
       await vi.waitFor(() => expect(store.getSnapshot().tracks).toHaveLength(3))
 
-      const search = await mock.api.commands.execute('music:search', { query: 'Chanterelle' })
+      const search = await mock.api.commands.execute('nausicaa.music:search', { query: 'Chanterelle' })
       expect(search.ok).toBe(true)
       if (search.ok) {
         const value = search.value as { tracks: Track[]; artists: { artist: string; count: number }[]; playlists: Playlist[] }
@@ -2225,19 +2180,18 @@ describe('MusicStore', () => {
         expect(value.artists).toEqual([{ artist: 'Chanterelle Ensemble', count: 2 }])
       }
 
-      const artists = await mock.api.commands.execute('music:artists')
+      const artists = await mock.api.commands.execute('nausicaa.music:artists')
       expect(artists.ok).toBe(true)
       if (artists.ok) expect((artists.value as { artist: string }[]).map((a) => a.artist)).toEqual(['Chanterelle Ensemble', 'Fern Chorus'])
 
-      const songsResult = await mock.api.commands.execute('music:songs', { search: 'season' })
+      const songsResult = await mock.api.commands.execute('nausicaa.music:songs', { search: 'season' })
       expect(songsResult.ok).toBe(true)
       if (songsResult.ok) expect((songsResult.value as Track[]).map((t) => t.title)).toEqual(['Seasons'])
 
-      const playlists = await mock.api.commands.execute('music:playlists', { search: 'fungi' })
+      const playlists = await mock.api.commands.execute('nausicaa.music:playlists', { search: 'fungi' })
       expect(playlists.ok).toBe(true)
       if (playlists.ok) expect((playlists.value as Playlist[]).map((pl) => pl.name)).toEqual(['Fungi'])
     } finally {
-      off()
       disposeStore(mock.api, store)
     }
   })
@@ -2251,47 +2205,45 @@ describe('MusicStore', () => {
       indexEntries: songs.map((song) => asset(song.file))
     })
     const store = createRuntimeStore(mock)
-    const off = registerMusicCommands(mock.api)
     try {
       await vi.waitFor(() => expect(store.getSnapshot().playlists).toHaveLength(1))
 
-      const create = await mock.api.commands.execute('music:create-playlist', { name: 'Canopy' })
+      const create = await mock.api.commands.execute('nausicaa.music:create-playlist', { name: 'Canopy' })
       expect(create.ok).toBe(true)
       await vi.waitFor(() => expect(store.getSnapshot().playlists.some((pl) => pl.name === 'Canopy')).toBe(true))
       await mock.busUndo.at(-1)!.undo()
       await vi.waitFor(() => expect(store.getSnapshot().playlists.some((pl) => pl.name === 'Canopy')).toBe(false))
 
-      const rename = await mock.api.commands.execute('music:rename-playlist', { name: 'Mix', newName: 'Canopy Mix' })
+      const rename = await mock.api.commands.execute('nausicaa.music:rename-playlist', { name: 'Mix', newName: 'Canopy Mix' })
       expect(rename.ok).toBe(true)
       await vi.waitFor(() => expect(store.getSnapshot().playlists[0].name).toBe('Canopy Mix'))
       await mock.busUndo.at(-1)!.undo()
       await vi.waitFor(() => expect(store.getSnapshot().playlists[0].name).toBe('Mix'))
 
-      const add = await mock.api.commands.execute('music:add-to-playlist', { playlist: 'Mix', query: 'c' })
+      const add = await mock.api.commands.execute('nausicaa.music:add-to-playlist', { playlist: 'Mix', query: 'c' })
       expect(add.ok).toBe(true)
       await vi.waitFor(() => expect(store.getSnapshot().playlists[0].songIds).toEqual(['a', 'b', 'c']))
       await mock.busUndo.at(-1)!.undo()
       await vi.waitFor(() => expect(store.getSnapshot().playlists[0].songIds).toEqual(['a', 'b']))
 
-      const remove = await mock.api.commands.execute('music:remove-from-playlist', { playlist: 'Mix', query: 'a' })
+      const remove = await mock.api.commands.execute('nausicaa.music:remove-from-playlist', { playlist: 'Mix', query: 'a' })
       expect(remove.ok).toBe(true)
       await vi.waitFor(() => expect(store.getSnapshot().playlists[0].songIds).toEqual(['b']))
       await mock.busUndo.at(-1)!.undo()
       await vi.waitFor(() => expect(store.getSnapshot().playlists[0].songIds).toEqual(['a', 'b']))
 
-      const clear = await mock.api.commands.execute('music:clear-playlist', { name: 'Mix' })
+      const clear = await mock.api.commands.execute('nausicaa.music:clear-playlist', { name: 'Mix' })
       expect(clear.ok).toBe(true)
       await vi.waitFor(() => expect(store.getSnapshot().playlists[0].songIds).toEqual([]))
       await mock.busUndo.at(-1)!.undo()
       await vi.waitFor(() => expect(store.getSnapshot().playlists[0].songIds).toEqual(['a', 'b']))
 
-      const del = await mock.api.commands.execute('music:delete-playlist', { name: 'Mix' })
+      const del = await mock.api.commands.execute('nausicaa.music:delete-playlist', { name: 'Mix' })
       expect(del.ok).toBe(true)
       await vi.waitFor(() => expect(store.getSnapshot().playlists).toHaveLength(0))
       await mock.busUndo.at(-1)!.undo()
       await vi.waitFor(() => expect(store.getSnapshot().playlists[0].name).toBe('Mix'))
     } finally {
-      off()
       disposeStore(mock.api, store)
     }
   })
@@ -2386,39 +2338,21 @@ describe('MusicStore page navigation', () => {
     store.dispose()
   })
 
-  it('walks page destinations through the shared main-page navigation controller', async () => {
-    const { store } = makeNavStore()
-    await vi.waitFor(() => expect(store.getSnapshot().playlists).toHaveLength(1))
-
-    store.showPlaylist('mix')
-    expect(store.getSnapshot().canGoBack).toBe(true)
-    store.goPageBack()
-    expect(store.getSnapshot().pageView).toEqual({ mode: 'home' })
-    expect(store.getSnapshot().canGoForward).toBe(true)
-    store.goPageForward()
-    expect(store.getSnapshot().pageView).toEqual({ mode: 'playlist', id: 'mix' })
-    store.dispose()
-  })
-
-  it('round-trips linked page, reveal target, and search without playback state', async () => {
+  it('links a page without its search, its revealed song or anything that plays, and still opens a link of 3.x', async () => {
     const { store } = makeNavStore()
     await vi.waitFor(() => expect(store.getSnapshot().playlists).toHaveLength(1))
     store.revealSong('a')
     store.setPageSearch('canopy')
 
     const state = store.buildLinkState()
-    expect(state).toEqual({
-      v: 1,
-      view: { mode: 'playlist', id: 'mix', reveal: 'a' },
-      searchQuery: 'canopy'
-    })
-    expect(state).not.toHaveProperty('currentTime')
+    expect(state).toEqual({ v: 1, library: 'music', view: { mode: 'playlist', id: 'mix' } })
 
     store.showHome()
-    store.setPageSearch('')
     expect(store.applyLinkState(state)).toBe(true)
-    expect(store.getSnapshot().pageView).toEqual({ mode: 'playlist', id: 'mix', reveal: 'a' })
-    expect(store.getSnapshot().pageSearch).toBe('canopy')
+    expect(store.getSnapshot()).toMatchObject({ pageView: { mode: 'playlist', id: 'mix' }, pageSearch: '' })
+    store.showHome()
+    expect(store.applyLinkState({ v: 1, view: { mode: 'playlist', id: 'mix', reveal: 'a' }, searchQuery: 'canopy' })).toBe(true)
+    expect(store.getSnapshot()).toMatchObject({ pageView: { mode: 'playlist', id: 'mix', reveal: 'a' }, pageSearch: 'canopy' })
     expect(store.applyLinkState({ ...state, v: 2 })).toBe(false)
     store.dispose()
   })
@@ -2468,7 +2402,6 @@ describe('MusicStore page navigation', () => {
     const restored = store.getSnapshot()
     expect(restored.pageView).toEqual({ mode: 'playlist', id: 'mix' })
     expect(restored.pageSearch).toBe('canopy')
-    expect(restored.canGoBack).toBe(true)
     expect(restored.leftPanelSearch).toBe('forest')
     expect(restored.leftPanelSections).toEqual({ songs: true, favorites: false, playlists: false, artists: true })
     expect(restored.rightQueueOpen).toBe(false)
@@ -2871,7 +2804,7 @@ describe('MusicStore artist pages', () => {
       transaction.mockRejectedValueOnce(new Error('Disk full'))
       await expect(store.mergeArtists(source.id, target.id)).rejects.toThrow('Disk full')
       expect(store.getSnapshot().artists).toHaveLength(2)
-      expect(mock.datasets.get('music.artists')).toHaveLength(2)
+      expect(mock.datasets.get('nausicaa.music/artists')).toHaveLength(2)
       await store.mergeArtists(source.id, target.id)
       const action = mock.undoActions.at(-1)!
       await action.undo()
@@ -2894,28 +2827,26 @@ describe('MusicStore artist pages', () => {
       indexEntries: songs.map((s) => asset(s.file))
     })
     const store = createRuntimeStore(mock)
-    const off = registerMusicCommands(mock.api)
     try {
       await vi.waitFor(() => expect(store.getSnapshot().artists).toHaveLength(2))
 
-      const pl = await mock.api.commands.execute('music:open-playlist', { name: 'mix' })
+      const pl = await mock.api.commands.execute('nausicaa.music:open-playlist', { name: 'mix' })
       expect(pl.ok).toBe(true)
       expect(store.getSnapshot().pageView).toEqual({ mode: 'playlist', id: 'mix' })
 
-      const ar = await mock.api.commands.execute('music:open-artist', { name: 'Moss Ensemble' })
+      const ar = await mock.api.commands.execute('nausicaa.music:open-artist', { name: 'Moss Ensemble' })
       expect(ar.ok).toBe(true)
       if (ar.ok) expect(ar.value).toMatchObject({ artist: 'Moss Ensemble', count: 1 })
       expect(store.getSnapshot().pageView.mode).toBe('artist')
 
-      const sa = await mock.api.commands.execute('music:open-song-artist', { title: 'Orbiter' })
+      const sa = await mock.api.commands.execute('nausicaa.music:open-song-artist', { title: 'Orbiter' })
       expect(sa.ok).toBe(true)
       if (sa.ok) expect(sa.value).toMatchObject({ artist: 'Chanterelle Ensemble' })
       expect(store.getSnapshot().pageView.mode).toBe('artist')
 
-      const miss = await mock.api.commands.execute('music:open-artist', { name: 'Nobody' })
+      const miss = await mock.api.commands.execute('nausicaa.music:open-artist', { name: 'Nobody' })
       expect(miss.ok).toBe(false)
     } finally {
-      off()
       disposeStore(mock.api, store)
     }
   })
@@ -2975,7 +2906,7 @@ describe('Music song editing and presentation', () => {
     const store = getStore()!
     try {
       await vi.waitFor(() => expect(store.getSnapshot().loading).toBe(false))
-      const view = render(React.createElement(Page, { navigation: { setController: vi.fn() } }))
+      const view = render(React.createElement(Page))
       const row = (id: string) => view.container.querySelector<HTMLElement>(`.music-song-list .music-row[data-track-id="${id}"]`)!
       await vi.waitFor(() => expect(row('moss')).toBeTruthy())
       const mossTitle = row('moss').querySelector('.music-row-title')
@@ -3000,7 +2931,7 @@ describe('Music song editing and presentation', () => {
     try {
       const openMenu = vi.spyOn(mock.api.ui, 'openMenu').mockResolvedValue(null)
       store.showPlaylist('forest')
-      render(React.createElement(Page, { navigation: { setController: vi.fn() } }))
+      render(React.createElement(Page))
       fireEvent.contextMenu(screen.getByText(song.title, { selector: '.music-row-title' }))
       const items = openMenu.mock.calls.at(-1)![0]
       const edit = items.find(item => item.label === 'Edit song')!
@@ -3038,52 +2969,73 @@ describe('Music song editing and presentation', () => {
       const view = render(React.createElement(NowPlaying))
       expect(view.container).toBeEmptyDOMElement()
       await act(async () => { store.playTrack(song); await store.flushPersistence() })
-      const details = mock.api.interop.extensions.providers(WORKSPACE_DETAILS_V1)[0].extension
-      expect(details.getSnapshot({ selectedItemIds: [] }).items).toMatchObject({ songs: { text: '1 song' }, playlists: { text: '1 playlist' }, duration: { text: '2:00' } })
+      render(React.createElement(viewOf('music.page')))
+      const items = () => (mock.readPublished('footer', 'music.page') as { items: Record<string, { text: string }> }).items
+      expect(items()).toMatchObject({ songs: { text: '1 song' }, playlists: { text: '1 playlist' }, duration: { text: '2:00' }, nowPlaying: { text: 'canopy · Forest Duo' }, position: { text: '0:00 / 3:00' } })
+      await act(async () => { store.seek(37); await store.flushPersistence() })
+      expect(items().position).toEqual({ text: '0:37 / 3:00' })
       fireEvent.click(screen.getByLabelText('Open Music player'))
       expect(mock.api.workspace.revealOwnPanel).toHaveBeenCalledWith('right_sidebar')
     } finally { await dispose() }
   })
 
-  it('centres the page icon and title in the header, truncating it before the navigation controls', () => {
-    const dispose = injectStyles()
-    try {
-      const css = document.getElementById('notes-music-styles')!.textContent!
-      expect(css).toContain('.music-page-title { position:absolute; left:50%; transform:translateX(-50%);')
-      expect(css).toContain('max-width:max(0px, calc(100% - 2 * (var(--plugin-navigation-offset, 60px) + var(--space-button, 8px) + var(--shell-control-toolbar))))')
-      expect(css).toMatch(/\.music-header-search:is\(:hover, :focus-within\) \{[^}]*border:none;[^}]*background:transparent;/)
-      expect(css).toContain('.music-page-title-text { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }')
-      expect(css).not.toContain('music-breadcrumb-separator')
-    } finally { dispose() }
-  })
-
-  it('keeps the page title and search in one header row that expands search in place', async () => {
-    const { song, store, dispose } = await setup()
+  it('leaves its bar to Valley: the page draws no header and its styles know none', async () => {
+    const { store, dispose } = await setup()
     try {
       store.showPlaylist('forest')
+      const { container } = render(React.createElement(Page))
+      expect(container.querySelector('header, nav, .music-page-header, .music-breadcrumbs')).toBeNull()
+      expect(document.getElementById('notes-music-styles')!.textContent).not.toMatch(/music-breadcrumbs|music-page-header|--plugin-(?:navigation|actions)-offset/)
+    } finally { await dispose() }
+  })
+
+  it('searches the page and goes home from the header bar', async () => {
+    const { song, mock, store, dispose } = await setup()
+    try {
+      const bar = pluginHeaderBar(mainSurface(mock))
+      store.showPlaylist('forest')
       store.revealSong(song.id)
-      render(React.createElement(Page, { navigation: { setController: vi.fn() } }))
-      const navigation = screen.getByRole('navigation', { name: 'Music location' })
-      expect(navigation.querySelector('.music-page-title-text')!.textContent).toBe('Forest Mix')
-      expect(navigation.textContent).not.toContain('/')
-      expect(navigation.nextElementSibling).toBeNull()
-      fireEvent.click(within(navigation).getByRole('button', { name: 'Search songs by title, artist or filename…' }))
-      const input = within(navigation).getByRole('textbox')
-      expect(input).toHaveFocus()
-      fireEvent.change(input, { target: { value: 'can' } })
+      expect(bar.read()).toMatchObject({ title: 'Forest Mix', leading: { id: 'home', label: 'Library home' }, search: { placeholder: 'Search songs by title, artist or filename…', value: '' } })
+      await bar.search('can')
       expect(store.getSnapshot().pageSearch).toBe('can')
-      fireEvent.keyDown(input, { key: 'Escape' })
+      expect(bar.read()).toMatchObject({ title: 'Forest Mix', search: { value: 'can' } })
+      await bar.search('')
       expect(store.getSnapshot().pageSearch).toBe('')
-      expect(navigation.querySelector('.music-page-title-text')!.textContent).toBe('Forest Mix')
+      await bar.search('moss')
+      await bar.press('home')
+      expect(store.getSnapshot()).toMatchObject({ pageView: { mode: 'home' }, pageSearch: '' })
+      expect(bar.read().title).toBe('Music')
+    } finally { await dispose() }
+  })
+
+  it('makes a step of every page and shows each again without opening, saving or searching anything', async () => {
+    const { song, mock, store, dispose } = await setup()
+    try {
+      const surface = mainSurface(mock), artist = store.getSnapshot().artists[0]
+      await store.flushPersistence()
+      const set = vi.spyOn(mock.api.settings, 'set'), open = vi.mocked(mock.api.workspace.openMainTab)
+      let saved = 0
+      const keys = await checkPluginPlaces(surface, {
+        untouched: () => set.mock.calls.length - saved + open.mock.calls.length,
+        visit: [() => store.showHome(), () => store.showPlaylist('forest'), () => store.showArtist(artist.id), () => { store.applyLinkState({ v: 1, library: 'music', view: { mode: 'song', id: song.id } }) }, () => store.setLibraryMode('podcast')].map(go => async () => {
+          go()
+          await new Promise(resolve => setTimeout(resolve, 350))
+          saved = set.mock.calls.length
+        })
+      })
+      expect(keys).toEqual(['music:home:', 'music:playlist:forest', `music:artist:${artist.id}`, `music:song:${song.id}`, 'podcast:home:'])
+      const before = store.getSnapshot().pageView
+      await expect(surface.showPlace!({ v: 1, library: 'music', view: { mode: 'playlist', id: 'gone' } })).rejects.toMatchObject({ code: PLACE_GONE })
+      await expect(surface.showPlace!({ page: 'music' })).rejects.toMatchObject({ code: PLACE_GONE })
+      expect(store.getSnapshot().pageView).toEqual(before)
     } finally { await dispose() }
   })
 
   it('titles the header after the open page rather than a path', async () => {
-    const { song, store, dispose } = await setup()
+    const { song, mock, store, dispose } = await setup()
     try {
       store.showPlaylist('forest')
-      render(React.createElement(Page, { navigation: { setController: vi.fn() } }))
-      const title = () => screen.getByRole('navigation', { name: 'Music location' }).querySelector('.music-page-title-text')!.textContent
+      const title = () => pluginHeaderBar(mainSurface(mock)).read().title
       expect(title()).toBe('Forest Mix')
       await act(async () => { store.playTrack(song, { playlistId: 'forest' }); await store.flushPersistence() })
       expect(title()).toBe('Forest Mix')
@@ -3102,7 +3054,7 @@ describe('Music song editing and presentation', () => {
     const store = getStore()!
     try {
       await vi.waitFor(() => expect(store.getSnapshot().loading).toBe(false))
-      render(React.createElement(Page, { navigation: { setController: vi.fn() } }))
+      render(React.createElement(Page))
       const cards = () => screen.getByRole('heading', { name: 'Recently played' }).closest('.music-page-section')!
       const titles = () => [...cards().querySelectorAll('.music-track-card-title')].map(item => item.textContent)
       expect(titles()).toEqual(['moss', 'fern'])
@@ -3110,9 +3062,9 @@ describe('Music song editing and presentation', () => {
       await act(async () => { await store.flushPersistence() })
       expect(store.getSnapshot().history.map(item => item.id)).toEqual(['fern', 'moss'])
       expect(titles()).toEqual(['moss', 'fern'])
-      expect(screen.getByRole('navigation', { name: 'Music location' }).textContent).toBe('Music')
+      expect(mainSurface(mock).getSnapshot()?.header?.title).toBe('Music')
       await act(async () => { store.pause(); await store.flushPersistence() })
-      expect(screen.getByRole('navigation', { name: 'Music location' }).textContent).toBe('Music')
+      expect(mainSurface(mock).getSnapshot()?.header?.title).toBe('Music')
       await act(async () => { await store.updateTrack('fern', { title: 'Fern revised', artist: 'Canopy', album: '', details: {} }) })
       expect(titles()).toEqual(['moss', 'Fern revised'])
       await act(async () => { await store.refresh() })
@@ -3151,7 +3103,7 @@ describe('Music song editing and presentation', () => {
       expect(media.get(mock)!.player.pause).toHaveBeenCalledOnce()
       const audio = { ...song, id: 'audio', file: 'Music/forest.mp3' }
       await act(async () => {
-        await mock.api.data.dataset('music.tracks').insert(audio)
+        await mock.api.data.dataset('tracks').insert(audio)
         await vi.waitFor(() => expect(store.getSnapshot().tracks.map(track => track.id)).toContain('audio'))
       })
       await act(async () => { store.playTrack(audio); await store.flushPersistence() })
@@ -3290,13 +3242,13 @@ describe('Music pinned tabs (⌘-click opens a destination in a new tab)', () =>
 
       const podcastTab = formatPageTarget({ kind: 'podcasts' }, 'p1')
       const musicTab = formatPageTarget({ kind: 'home' }, 'm1')
-      act(() => mock.emitState({ activePluginTab: { pluginId: 'music', instanceId: podcastTab } }))
+      act(() => mock.emitState({ activePluginTab: { pluginId: 'nausicaa.music', instanceId: podcastTab } }))
       expect(store.getSnapshot()).toMatchObject({ libraryMode: 'music', panelLibraryMode: 'podcast' })
       expect(document.querySelector('.music-mode-toggle')!.getAttribute('aria-label')).toBe(uiText('music.mode.toMusic'))
       act(() => mock.emitState({ activePluginTab: null }))
       expect(store.getSnapshot().panelLibraryMode).toBe('podcast')
 
-      act(() => mock.emitState({ activePluginTab: { pluginId: 'music', instanceId: musicTab } }))
+      act(() => mock.emitState({ activePluginTab: { pluginId: 'nausicaa.music', instanceId: musicTab } }))
       expect(store.getSnapshot().panelLibraryMode).toBe('music')
       openMainTab.mockClear()
       act(() => store.showPlaylist('forest'))
@@ -3304,14 +3256,14 @@ describe('Music pinned tabs (⌘-click opens a destination in a new tab)', () =>
       expect(store.getSnapshot().pageView).toEqual({ mode: 'home' })
       expect(openMainTab).not.toHaveBeenCalled()
 
-      act(() => mock.emitState({ activePluginTab: { pluginId: 'music' } }))
+      act(() => mock.emitState({ activePluginTab: { pluginId: 'nausicaa.music' } }))
       expect(store.getSnapshot().panelLibraryMode).toBe('music')
       act(() => store.showPlaylist('forest'))
       expect(store.getSnapshot().pageView).toEqual({ mode: 'playlist', id: 'forest' })
       expect(mock.api.workspace.setMainTabTitle).toHaveBeenLastCalledWith('Forest Mix')
 
       // The toggle switches the focused tab itself, so the sidebar and the page never disagree.
-      act(() => mock.emitState({ activePluginTab: { pluginId: 'music', instanceId: podcastTab } }))
+      act(() => mock.emitState({ activePluginTab: { pluginId: 'nausicaa.music', instanceId: podcastTab } }))
       fireEvent.click(document.querySelector('.music-mode-toggle')!)
       expect(pinnedNavigator(store, podcastTab)!.library).toBe('music')
       expect(store.getSnapshot()).toMatchObject({ libraryMode: 'music', panelLibraryMode: 'music' })
@@ -3339,7 +3291,7 @@ describe('Music pinned tabs (⌘-click opens a destination in a new tab)', () =>
       await act(async () => { await mock.api.settings.set('showPodcasts', false) })
       expect(store.getSnapshot()).toMatchObject({ libraryLock: 'music', libraryMode: 'music', panelLibraryMode: 'music' })
       expect(document.querySelector('.music-mode-toggle')).toBeNull()
-      act(() => mock.emitState({ activePluginTab: { pluginId: 'music', instanceId: podcastTab } }))
+      act(() => mock.emitState({ activePluginTab: { pluginId: 'nausicaa.music', instanceId: podcastTab } }))
       expect(pinnedNavigator(store, podcastTab)!.library).toBe('music')
       expect(store.getSnapshot().panelLibraryMode).toBe('music')
       store.setLibraryMode('podcast')
@@ -3407,24 +3359,26 @@ describe('Music pinned tabs (⌘-click opens a destination in a new tab)', () =>
       const settingsSet = vi.spyOn(mock.api.settings, 'set')
       openMainTab.mockClear()
       const instanceId = formatPageTarget({ kind: 'artist', id: mossArtist.id }, 't1')
-      const navigation = { setController: vi.fn() }
-      render(React.createElement(Page, { instanceId, navigation }))
+      const surface = mainSurface(mock), bar = pluginHeaderBar(surface, instanceId)
+      const place = () => surface.getSnapshot(instanceId)!.place!
+      render(React.createElement(Page, { instanceId }))
       expect(await screen.findByRole('heading', { name: 'Moss Ensemble' })).toBeInTheDocument()
       expect(mock.api.workspace.setMainTabTitle).toHaveBeenLastCalledWith('Moss Ensemble', instanceId)
 
-      expect(screen.getByRole('navigation', { name: 'Music location' }).querySelector('.music-page-title-text')!.textContent).toBe('Moss Ensemble')
+      expect(bar.read().title).toBe('Moss Ensemble')
+      const steps = [place()]
 
-      fireEvent.click(screen.getAllByRole('button', { name: 'Library home' })[0])
+      await act(() => bar.press('home'))
+      steps.push(place())
       expect(await screen.findByText('Forest Mix', { selector: '.music-pl-card-name' })).toBeInTheDocument()
       fireEvent.click(screen.getByText('Forest Mix', { selector: '.music-pl-card-name' }))
       expect(await screen.findByRole('heading', { name: 'Forest Mix' })).toBeInTheDocument()
-      const controller = navigation.setController.mock.calls.at(-1)![0]
-      expect(controller).toMatchObject({ canGoBack: true, canGoForward: false })
-      act(() => { controller.goBack() })
+      expect([...steps, place()].map(step => step.key)).toEqual([`music:artist:${mossArtist.id}`, 'music:home:', 'music:playlist:forest'])
+      await act(async () => { await surface.showPlace!(steps[1].state, instanceId) })
       expect(await screen.findByText('Forest Mix', { selector: '.music-pl-card-name' })).toBeInTheDocument()
-      act(() => { navigation.setController.mock.calls.at(-1)![0].goBack() })
+      await act(async () => { await surface.showPlace!(steps[0].state, instanceId) })
       expect(await screen.findByRole('heading', { name: 'Moss Ensemble' })).toBeInTheDocument()
-      expect(pinnedNavigator(store, instanceId)!.getState()).toMatchObject({ pageView: { mode: 'artist', id: mossArtist.id }, canGoForward: true })
+      expect(pinnedNavigator(store, instanceId)!.getState()).toMatchObject({ pageView: { mode: 'artist', id: mossArtist.id } })
 
       expect(store.getSnapshot()).toMatchObject({ pageView: { mode: 'playlist', id: 'forest' }, pageSearch: '' })
       expect(openMainTab).not.toHaveBeenCalled()
@@ -3436,7 +3390,7 @@ describe('Music pinned tabs (⌘-click opens a destination in a new tab)', () =>
   it('opens a pinned song tab in the context revealSong would choose', async () => {
     const { store, dispose } = await setup()
     try {
-      render(React.createElement(Page, { instanceId: formatPageTarget({ kind: 'song', id: 'canopy' }), navigation: { setController: vi.fn() } }))
+      render(React.createElement(Page, { instanceId: formatPageTarget({ kind: 'song', id: 'canopy' }) }))
       expect(await screen.findByRole('heading', { name: 'Forest Mix' })).toBeInTheDocument()
       expect(store.getSnapshot().pageView).toEqual({ mode: 'home' })
     } finally { await dispose() }
@@ -3447,11 +3401,11 @@ describe('Music pinned tabs (⌘-click opens a destination in a new tab)', () =>
     try {
       const surface = mock.api.interop.extensions.providers(PLUGIN_SURFACE_V1).find(({ extension }) => extension.surface === 'main_workspace')!.extension
       const instanceId = formatPageTarget({ kind: 'playlist', id: 'forest' }, 'r1')
-      expect(surface.getSnapshot(instanceId)).toMatchObject({ title: 'Forest Mix', view: { v: 1, view: { mode: 'playlist', id: 'forest' }, searchQuery: '' }, item: { id: 'forest' } })
+      expect(surface.getSnapshot(instanceId)).toMatchObject({ title: 'Forest Mix', view: { v: 1, library: 'music', view: { mode: 'playlist', id: 'forest' } }, item: { id: 'forest' } })
       expect(surface.getSnapshot()).toMatchObject({ view: { view: { mode: 'home' } } })
       const settingsSet = vi.spyOn(mock.api.settings, 'set')
       await surface.restore({ v: 1, view: { mode: 'song', id: 'moss' }, searchQuery: 'moss' }, instanceId, { background: true })
-      expect(pinnedNavigator(store, instanceId)!.getState()).toMatchObject({ pageView: { mode: 'song', id: 'moss' }, pageSearch: 'moss', canGoBack: false })
+      expect(pinnedNavigator(store, instanceId)!.getState()).toMatchObject({ pageView: { mode: 'song', id: 'moss' }, pageSearch: 'moss' })
       expect(store.getSnapshot()).toMatchObject({ pageView: { mode: 'home' }, pageSearch: '' })
       await expect(surface.restore({ v: 1, view: { mode: 'playlist', id: 'missing' }, searchQuery: '' }, instanceId)).rejects.toThrow('no longer exists')
       await new Promise((resolve) => setTimeout(resolve, 350))
@@ -3477,7 +3431,7 @@ describe('Music pinned tabs (⌘-click opens a destination in a new tab)', () =>
 
   it('starts with a focused ⌘-clicked tab and follows its library from the first snapshot', async () => {
     const mock = createMockValleyApi({ realm: { path: '/realm', name: 'realm', displayName: 'Realm' }, settings: { musicPath: 'Music', tabLibraries: { 'home::s1': 'podcast' } }, tracks: [track('canopy', 'Music/canopy.mp3')], indexEntries: [asset('Music/canopy.mp3')] })
-    mock.emitState({ activePluginTab: { pluginId: 'music', instanceId: 'home::s1' } })
+    mock.emitState({ activePluginTab: { pluginId: 'nausicaa.music', instanceId: 'home::s1' } })
     const dispose = register(mock.api)
     try {
       const store = getStore()!
@@ -3495,7 +3449,7 @@ describe('Music pinned tabs (⌘-click opens a destination in a new tab)', () =>
       const musicTab = formatPageTarget({ kind: 'home' }, 'o1'), podcastTab = formatPageTarget({ kind: 'podcasts' }, 'o2')
       mock.api.workspace.getOpenMainTabs = vi.fn(() => [podcastTab, musicTab])
       const openPage = () => fireEvent.click(document.querySelector('.plugin-open-page')!)
-      act(() => mock.emitState({ activePluginTab: { pluginId: 'music', instanceId: musicTab } }))
+      act(() => mock.emitState({ activePluginTab: { pluginId: 'nausicaa.music', instanceId: musicTab } }))
       openMainTab.mockClear()
       openPage()
       expect(openMainTab).not.toHaveBeenCalled()
@@ -3514,7 +3468,7 @@ describe('Music pinned tabs (⌘-click opens a destination in a new tab)', () =>
     const { mock, store, dispose } = await setup()
     try {
       const Page = (mock.api.registerView as unknown as { mock: { calls: [string, React.ComponentType<Record<string, unknown>>][] } }).mock.calls.find(([key]) => key === 'music.page')![1]
-      render(React.createElement(Page, { instanceId: formatPageTarget({ kind: 'home' }, 'k1'), navigation: { setController: vi.fn() } }))
+      render(React.createElement(Page, { instanceId: formatPageTarget({ kind: 'home' }, 'k1') }))
       const page = await waitFor(() => { const el = document.querySelector('.music-page'); expect(el).not.toBeNull(); return el! })
       let sawLoading = false
       const off = store.subscribe(() => { if (store.getSnapshot().loading) sawLoading = true })
