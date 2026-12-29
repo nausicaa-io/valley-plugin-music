@@ -94,6 +94,31 @@ describe('positions saved before 4.0.0', () => {
     } finally { await dispose() }
   })
 
+  it('goes on with the same track, second and queue on a backend started anew for every step', async () => {
+    const steps: [string, object][] = [
+      ['playback.start', { ids: ['fern', 'moss'], index: 0 }], ['playback.pause', {}], ['playback.seek', { value: 30 }],
+      ['playback.add', { ids: ['canopy'], where: 'end' }], ['playback.next', {}], ['playback.pause', {}], ['playback.snapshot', {}]
+    ]
+    const run = async (restart: boolean) => {
+      const valley = host(saved(NS))
+      const mock = mockHost({ datasets: { [`${NS}/tracks`]: ['fern', 'moss', 'canopy'].map(track) } })
+      const start = () => startBackend(mock.api, { playback: { createLocalPlayer: valley.createLocalPlayer } })
+      let backend = start(), last: Record<string, any> = {}
+      for (const [id, input] of steps) {
+        if (restart) { await backend.dispose(); backend = start() }
+        last = await backend.invoke(id, input)
+      }
+      await backend.dispose()
+      const { current, position, playing, queue } = last, ids = queue.map(({ id }: { id: string }) => id)
+      // Up Next is kept; the songs of the queue that already played are in the History only.
+      return { current: current.id, position, playing, upNext: ids.slice(ids.indexOf(current.id) + 1), kept: valley.entry('fern')!.positionSeconds, players: valley.created.length }
+    }
+    const plain = await run(false), restarted = await run(true)
+    expect([plain.players, restarted.players]).toEqual([1, 8])
+    expect({ ...restarted, players: 0 }).toEqual({ ...plain, players: 0 })
+    expect(plain).toMatchObject({ current: 'moss', playing: false, upNext: ['canopy'], kept: 30 })
+  })
+
   it('starts empty on a file whose entries still carry the old plugin id, which is why the id tool runs first', async () => {
     const { invoke, dispose } = open(saved('music'))
     try { expect((await invoke('playback.snapshot', {})).current).toBeNull() } finally { await dispose() }
